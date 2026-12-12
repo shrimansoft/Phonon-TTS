@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Phonon On-Device TTS Runtime</title>
+</head>
+<body>
+<script type="module">
+  const BRIDGE = window.AndroidPhonon;
+  const MODULE_CANDIDATES = [
+    'https://cdn.jsdelivr.net/npm/phonon-tts/+esm',
+    'https://esm.sh/phonon-tts?bundle'
+  ];
+
+  let phononModule = null;
+  let currentTts = null;
+  let loadedModelKey = null;
+  let loadedVoices = new Set();
+  let activeAbortController = null;
+
+  function logStatus(msg) {
+    if (BRIDGE && BRIDGE.onRuntimeLog) {
+      BRIDGE.onRuntimeLog(String(msg));
+    }
+  }
+
+  async function ensurePhononModule() {
+    if (phononModule) return phononModule;
+    if (BRIDGE && BRIDGE.onRuntimeLoading) {
+      BRIDGE.onRuntimeLoading('Initializing Phonon WASM runtime…');
+    }
+    let lastErr = null;
+    for (const url of MODULE_CANDIDATES) {
+      try {
+        const mod = await import(url);
+        if (mod && (mod.PhononTTS || (mod.default && mod.default.PhononTTS))) {
+          phononModule = mod.PhononTTS ? mod : mod.default;
+          return phononModule;
+        }
+      } catch (err) {
+        lastErr = err;
+        logStatus('Module load attempt failed (' + url + '): ' + (err?.message || err));
+      }
+    }
+    throw new Error(
+      'Could not load the Phonon WASM runtime. Connect to the internet once to cache it locally. ' +
+      (lastErr?.message || '')
+    );
+  }
+
+  function float32ToPcm16Base64(float32) {
+    const len = float32.length;
+    const bytes = new Uint8Array(len * 2);
+    const view = new DataView(bytes.buffer);
+    let sumSq = 0;
+    for (let i = 0; i < len; i++) {
+      let s = float32[i];
+      if (s > 1) s = 1;
+      else if (s < -1) s = -1;
+      sumSq += s * s;
+      view.setInt16(i * 2, s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff), true);
+    }
+    const rms = len > 0 ? Math.sqrt(sumSq / len) : 0;
+
+    // Encode Uint8Array -> base64 in chunks to avoid call stack overflow
+    let binary = '';
+    const chunkSize = 8192;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+      binary += String.fromCharCode.apply(null, slice);
+    }
+    return { base64: btoa(binary), rms };
+  }
+
+  async function loadModel(modelId, modelName, lang, weightFileName) {
+    try {
+      const mod = await ensurePhononModule();
+      const PhononTTS = mod.PhononTTS;
+      const modelKey = modelId + ':' + lang;
+
+      if (currentTts && loadedModelKey === modelKey) {
+        const sr = currentTts.sampleRate || 24000;
+        BRIDGE.onModelLoaded(modelId, modelName, sr);
+        return;
+      }
+
+      if (currentTts && typeof currentTts.dispose === 'function') {
+        try { currentTts.dispose(); } catch (_) {}
+      }
+      currentTts = null;
+      loadedModelKey = null;
+      loadedVoices = new Set(['default']);
+
+      const base = 'https://phonon.local/models/' + encodeURIComponent(modelId);
+      const loadOptions = {
+        lang: lang || 'en',
+        quant: 'q8',
+        model: {
+          weights: {
+            q8: base + '/' + weightFileName
+          },
+          tokenizer: base + '/tokenizer.json',
+          config: base + '/config.json',
+          voices: {
+            default: base + '/default-voice.safetensors'
+          },
+          defaultVoice: 'default'
+        }
+      };
+
+      currentTts = await PhononTTS.load(loadOptions);
+      loadedModelKey = modelKey;
+      const sampleRate = currentTts.sampleRate || 24000;
+      BRIDGE.onModelLoaded(modelId, modelName, sampleRate);
+    } catch (err) {
+      const msg = err?.message || String(err);
+      BRIDGE.onEngineError('Failed to load ' + modelName + ': ' + msg);
+    }
+  }
+
+  async function ensureVoice(voiceId) {
+    if (!currentTts || !voiceId || voiceId === 'default' || loadedVoices.has(voiceId)) {
+      return;
+    }
+    if (typeof currentTts.addVoice === 'function') {
+      const voiceUrl = 'https://phonon.local/voices/' + encodeURIComponent(voiceId) + '.safetensors';
+      await currentTts.addVoice(voiceId, voiceUrl);
+      loadedVoices.add(voiceId);
+    }
+  }
+
+  async function synthesize(requestId, text, voiceId, temperature) {
+    if (!currentTts) {
+      BRIDGE.onSynthesisError(requestId, 'No Phonon model is loaded yet.');
+      return;
+    }
+
+    if (activeAbortController) {
+      try { activeAbortController.abort(); } catch (_) {}
+    }
+    const controller = new AbortController();
+    activeAbortController = controller;
+
+    try {
+      await ensureVoice(voiceId);
+
+      const sampleRate = currentTts.sampleRate || 24000;
+      const opts = {
+        signal: controller.signal
+      };
+      if (voiceId && voiceId !== 'default') {
+        opts.voice = voiceId;
+      }
+      if (typeof temperature === 'number' && !Number.isNaN(temperature)) {
+        opts.temperature = temperature;
+      }
+
+      let totalSamples = 0;
+
+      if (typeof currentTts.stream === 'function') {
+        for await (const pcm of currentTts.stream(text, opts)) {
+          if (controller.signal.aborted) break;
+          if (!pcm || pcm.length === 0) continue;
+          totalSamples += pcm.length;
+          const { base64, rms } = float32ToPcm16Base64(pcm);
+          BRIDGE.onPcmChunk(requestId, base64, sampleRate, rms);
+        }
+      } else if (typeof currentTts.synth === 'function') {
+        const pcm = await currentTts.synth(text, opts);
+        if (!controller.signal.aborted && pcm && pcm.length > 0) {
+          // Slice into 80ms frames for responsive waveform feedback
+          const frameLen = Math.max(1, Math.floor(sampleRate * 0.08));
+          for (let offset = 0; offset < pcm.length; offset += frameLen) {
+            if (controller.signal.aborted) break;
+            const chunk = pcm.subarray(offset, Math.min(offset + frameLen, pcm.length));
+            totalSamples += chunk.length;
+            const { base64, rms } = float32ToPcm16Base64(chunk);
+            BRIDGE.onPcmChunk(requestId, base64, sampleRate, rms);
+          }
+        }
+      } else {
+        throw new Error('Phonon runtime does not expose stream() or synth().');
+      }
+
+      if (controller.signal.aborted) {
+        BRIDGE.onSynthesisCancelled(requestId);
+      } else {
+        BRIDGE.onSynthesisComplete(requestId, totalSamples, sampleRate);
+      }
+    } catch (err) {
+      if (controller.signal.aborted || err?.name === 'AbortError') {
+        BRIDGE.onSynthesisCancelled(requestId);
+      } else {
+        BRIDGE.onSynthesisError(requestId, err?.message || String(err));
+      }
+    } finally {
+      if (activeAbortController === controller) {
+        activeAbortController = null;
+      }
+    }
+  }
+
+  function cancel() {
+    if (activeAbortController) {
+      try { activeAbortController.abort(); } catch (_) {}
+      activeAbortController = null;
+    }
+  }
+
+  window.phononBridge = {
+    loadModel,
+    synthesize,
+    cancel
+  };
+
+  if (BRIDGE && BRIDGE.onBridgeReady) {
+    BRIDGE.onBridgeReady();
+  }
+</script>
+</body>
+</html>

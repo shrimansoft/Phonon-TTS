@@ -1,0 +1,35 @@
+<resources>
+    <string name="app_name">Phonon TTS</string>
+    <string name="nav_speak">Speak</string>
+    <string name="nav_models">Models</string>
+    <string name="nav_library">Clips</string>
+    <string name="speak_headline">Phonon</string>
+    <string name="speak_subtitle">On-device neural speech</string>
+    <string name="text_input_placeholder">Type or paste anything to speak locally on your phone…</string>
+    <string name="action_speak">Speak</string>
+    <string name="action_stop">Stop</string>
+    <string name="action_replay">Replay</string>
+    <string name="action_share">Share WAV</string>
+    <string name="action_download">Download</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_load">Use Model</string>
+    <string name="action_active">Active</string>
+    <string name="action_paste">Paste</string>
+    <string name="action_clear">Clear</string>
+    <string name="models_title">Models &amp; Voices</string>
+    <string name="models_subtitle">Compact quantized weights built for phones</string>
+    <string name="library_title">Saved Clips</string>
+    <string name="library_subtitle">24 kHz WAV recordings saved on device</string>
+    <string name="empty_clips_title">No speech clips yet</string>
+    <string name="empty_clips_body">Synthesize any phrase in the Speak tab and your 24 kHz WAV audio will automatically appear here for replay or sharing.</string>
+    <string name="cd_play_clip">Play audio clip</string>
+    <string name="cd_stop_clip">Stop audio playback</string>
+    <string name="cd_share_clip">Share WAV file</string>
+    <string name="cd_delete_clip">Delete audio clip</string>
+    <string name="cd_copy_text">Load text into Speak editor</string>
+    <string name="cd_toggle_theme">Switch light or dark studio theme</string>
+    <string name="cd_toggle_tuning">Toggle speech tuning controls</string>
+    <string name="cd_refresh_voices">Refresh Hugging Face voice catalog</string>
+    <string name="cd_hf_token">Configure Hugging Face token</string>
+</resources>

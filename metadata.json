@@ -1,0 +1,6 @@
+{
+  "name": "Phonon TTS",
+  "description": "Lightweight on-device neural text-to-speech app powered by Gradium Phonon (xn-ptts) models with local model downloading, streaming audio synthesis, voice catalog, and WAV export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
