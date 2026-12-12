@@ -6,9 +6,9 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
+import com.example.PhononApplication
+import com.example.data.GatedModelAccessException
 import com.example.data.PhononCatalog
-import com.example.data.PhononDownloadRepository
-import com.example.data.PhononPreferences
 import com.example.data.PhononSettings
 import com.example.data.model.EngineStatus
 import com.example.data.model.ModelDownloadState
@@ -36,6 +36,7 @@ data class PhononUiState(
   val voiceStates: Map<String, VoiceDownloadState> = emptyMap(),
   val isRefreshingVoices: Boolean = false,
   val engineStatus: EngineStatus = EngineStatus.NoModel,
+  val runtimeBackend: String = "AUTO",
   val waveformBars: List<Float> = List(PhononRuntimeEngine.WAVEFORM_BAR_COUNT) { 0.08f },
   val metrics: SynthesisMetrics = SynthesisMetrics(),
   val savedClips: List<SavedClip> = emptyList(),
@@ -44,6 +45,7 @@ data class PhononUiState(
   val clipProgress: Float = 0f,
   val storageUsedBytes: Long = 0L,
   val freeSpaceBytes: Long = 0L,
+  val gatedModelPrompt: PhononModelSpec? = null,
   val snackbarMessage: String? = null,
 ) {
   val activeModel: PhononModelSpec
@@ -69,20 +71,11 @@ data class PhononUiState(
 
 class PhononViewModel(application: Application) : AndroidViewModel(application) {
 
-  private val preferences = PhononPreferences(application)
-  private val repository = PhononDownloadRepository(application)
+  private val app = application as PhononApplication
+  private val preferences = app.preferences
+  private val repository = app.repository
+  private val engine = app.engine
   private val downloadJobs = mutableMapOf<String, Job>()
-
-  private val engine = PhononRuntimeEngine(
-    context = application,
-    repository = repository,
-    onClipSaved = { clip ->
-      viewModelScope.launch {
-        preferences.addSavedClip(clip)
-        refreshStorageStats()
-      }
-    },
-  )
 
   private val _uiState = MutableStateFlow(
     PhononUiState(
@@ -95,6 +88,12 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
   val uiState: StateFlow<PhononUiState> = _uiState.asStateFlow()
 
   init {
+    engine.setOnClipSavedListener { clip ->
+      viewModelScope.launch {
+        preferences.addSavedClip(clip)
+        refreshStorageStats()
+      }
+    }
     observeFlows()
     autoLoadInstalledModel()
   }
@@ -119,6 +118,11 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
     viewModelScope.launch {
       engine.engineStatus.collectLatest { status ->
         _uiState.update { it.copy(engineStatus = status) }
+      }
+    }
+    viewModelScope.launch {
+      engine.runtimeBackend.collectLatest { backend ->
+        _uiState.update { it.copy(runtimeBackend = backend) }
       }
     }
     viewModelScope.launch {
@@ -167,7 +171,13 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
         } else {
           toLoad.defaultLang
         }
-        engine.loadModel(toLoad, lang)
+        engine.loadModel(
+          spec = toLoad,
+          languageCode = lang,
+          accelMode = settings.accelerationMode,
+          cpuThreads = settings.cpuThreads,
+          warmupEnabled = settings.warmupEnabled,
+        )
       } else {
         engine.setNoModelState()
       }
@@ -184,6 +194,14 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
 
   fun showMessage(msg: String) {
     _uiState.update { it.copy(snackbarMessage = msg) }
+  }
+
+  fun dismissGatedModelPrompt() {
+    _uiState.update { it.copy(gatedModelPrompt = null) }
+  }
+
+  fun openGatedPromptForModel(spec: PhononModelSpec) {
+    _uiState.update { it.copy(gatedModelPrompt = spec) }
   }
 
   fun toggleDarkTheme(currentlyDark: Boolean) {
@@ -204,13 +222,31 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
-  fun saveHfToken(token: String) {
+  fun updateAccelerationMode(mode: String) {
+    viewModelScope.launch {
+      preferences.setAccelerationMode(mode)
+      reloadActiveModelIfInstalled(accelOverride = mode)
+    }
+  }
+
+  fun updateWarmupEnabled(enabled: Boolean) {
+    viewModelScope.launch {
+      preferences.setWarmupEnabled(enabled)
+    }
+  }
+
+  fun saveHfToken(token: String, downloadAfterSave: PhononModelSpec? = null) {
     viewModelScope.launch {
       preferences.setHfToken(token)
-      showMessage(
-        if (token.isBlank()) "Hugging Face token cleared."
-        else "Hugging Face token saved on device.",
-      )
+      _uiState.update { it.copy(gatedModelPrompt = null) }
+      if (downloadAfterSave != null && token.isNotBlank()) {
+        downloadModel(downloadAfterSave, explicitToken = token.trim())
+      } else {
+        showMessage(
+          if (token.isBlank()) "Hugging Face key cleared."
+          else "Hugging Face key saved locally on your phone.",
+        )
+      }
     }
   }
 
@@ -222,7 +258,13 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
       preferences.setSelectedLang(normalized)
       val active = state.activeModel
       if (repository.isModelDownloaded(active)) {
-        engine.loadModel(active, normalized)
+        engine.loadModel(
+          spec = active,
+          languageCode = normalized,
+          accelMode = state.settings.accelerationMode,
+          cpuThreads = state.settings.cpuThreads,
+          warmupEnabled = state.settings.warmupEnabled,
+        )
       }
     }
   }
@@ -238,8 +280,18 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
-  fun downloadModel(spec: PhononModelSpec) {
+  fun requestDownloadModel(spec: PhononModelSpec) {
+    val token = _uiState.value.settings.hfToken
+    if (spec.isGated && token.isBlank()) {
+      _uiState.update { it.copy(gatedModelPrompt = spec) }
+      return
+    }
+    downloadModel(spec, explicitToken = token)
+  }
+
+  fun downloadModel(spec: PhononModelSpec, explicitToken: String? = null) {
     if (downloadJobs[spec.id]?.isActive == true) return
+    val token = explicitToken ?: _uiState.value.settings.hfToken
 
     val job = viewModelScope.launch {
       _uiState.update { state ->
@@ -257,7 +309,7 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
 
       val result = repository.downloadModel(
         spec = spec,
-        hfToken = _uiState.value.settings.hfToken,
+        hfToken = token,
         onProgress = { progress ->
           _uiState.update { state ->
             state.copy(modelStates = state.modelStates + (spec.id to progress))
@@ -280,6 +332,13 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
           if (error is CancellationException) {
             _uiState.update { state ->
               state.copy(modelStates = state.modelStates + (spec.id to ModelDownloadState.NotDownloaded))
+            }
+          } else if (error is GatedModelAccessException) {
+            _uiState.update { state ->
+              state.copy(
+                modelStates = state.modelStates + (spec.id to ModelDownloadState.Failed(error.message ?: "Hugging Face license approval required.")),
+                gatedModelPrompt = spec,
+              )
             }
           } else {
             val reason = error.message ?: "Download interrupted. Check your connection and retry."
@@ -306,12 +365,25 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
 
   fun activateModel(spec: PhononModelSpec) {
     if (!repository.isModelDownloaded(spec)) {
-      downloadModel(spec)
+      requestDownloadModel(spec)
       return
     }
     viewModelScope.launch {
+      val settings = _uiState.value.settings
       preferences.setActiveModel(spec.id, spec.defaultLang)
-      engine.loadModel(spec, spec.defaultLang)
+      // Update text input to matching language sample if user still has one of the default samples
+      val currentText = _uiState.value.textInput.trim()
+      val isDefaultSample = PhononCatalog.models.any { it.sampleText == currentText } || currentText.isEmpty()
+      if (isDefaultSample) {
+        _uiState.update { it.copy(textInput = spec.sampleText) }
+      }
+      engine.loadModel(
+        spec = spec,
+        languageCode = spec.defaultLang,
+        accelMode = settings.accelerationMode,
+        cpuThreads = settings.cpuThreads,
+        warmupEnabled = settings.warmupEnabled,
+      )
     }
   }
 
@@ -495,10 +567,20 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun retryLoadActiveModel() {
+    reloadActiveModelIfInstalled()
+  }
+
+  private fun reloadActiveModelIfInstalled(accelOverride: String? = null) {
     val state = _uiState.value
     val active = state.activeModel
     if (repository.isModelDownloaded(active)) {
-      engine.loadModel(active, state.settings.selectedLang)
+      engine.loadModel(
+        spec = active,
+        languageCode = state.settings.selectedLang,
+        accelMode = accelOverride ?: state.settings.accelerationMode,
+        cpuThreads = state.settings.cpuThreads,
+        warmupEnabled = state.settings.warmupEnabled,
+      )
     }
   }
 
@@ -514,6 +596,6 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
   override fun onCleared() {
     super.onCleared()
     downloadJobs.values.forEach { it.cancel() }
-    engine.destroy()
+    engine.setOnClipSavedListener(null)
   }
 }

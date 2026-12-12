@@ -17,11 +17,27 @@
   let loadedModelKey = null;
   let loadedVoices = new Set();
   let activeAbortController = null;
+  let activeBackendLabel = 'WASM CPU';
 
   function logStatus(msg) {
     if (BRIDGE && BRIDGE.onRuntimeLog) {
       BRIDGE.onRuntimeLog(String(msg));
     }
+  }
+
+  async function detectCapabilities() {
+    const isolated = typeof self.crossOriginIsolated === 'boolean' && self.crossOriginIsolated;
+    const cores = Math.max(1, navigator.hardwareConcurrency || 4);
+    let hasWebGpu = false;
+    try {
+      if (navigator.gpu && typeof navigator.gpu.requestAdapter === 'function') {
+        const adapter = await navigator.gpu.requestAdapter();
+        hasWebGpu = Boolean(adapter);
+      }
+    } catch (_) {
+      hasWebGpu = false;
+    }
+    return { isolated, cores, hasWebGpu };
   }
 
   async function ensurePhononModule() {
@@ -62,7 +78,6 @@
     }
     const rms = len > 0 ? Math.sqrt(sumSq / len) : 0;
 
-    // Encode Uint8Array -> base64 in chunks to avoid call stack overflow
     let binary = '';
     const chunkSize = 8192;
     for (let i = 0; i < bytes.length; i += chunkSize) {
@@ -72,15 +87,27 @@
     return { base64: btoa(binary), rms };
   }
 
-  async function loadModel(modelId, modelName, lang, weightFileName) {
+  async function loadModel(modelId, modelName, lang, weightFileName, accelMode, cpuThreads, warmupEnabled) {
     try {
       const mod = await ensurePhononModule();
       const PhononTTS = mod.PhononTTS;
-      const modelKey = modelId + ':' + lang;
+      const caps = await detectCapabilities();
+
+      const optimalThreads = caps.isolated
+        ? (cpuThreads > 0 ? Math.min(cpuThreads, caps.cores) : Math.min(4, Math.max(2, Math.floor(caps.cores / 2))))
+        : 1;
+
+      const requestedDevice = accelMode === 'webgpu'
+        ? (caps.hasWebGpu ? 'webgpu' : 'cpu')
+        : accelMode === 'cpu'
+          ? 'cpu'
+          : (caps.hasWebGpu ? 'auto' : 'cpu');
+
+      const modelKey = [modelId, lang, requestedDevice, optimalThreads].join(':');
 
       if (currentTts && loadedModelKey === modelKey) {
         const sr = currentTts.sampleRate || 24000;
-        BRIDGE.onModelLoaded(modelId, modelName, sr);
+        BRIDGE.onModelLoaded(modelId, modelName, sr, activeBackendLabel);
         return;
       }
 
@@ -92,26 +119,50 @@
       loadedVoices = new Set(['default']);
 
       const base = 'https://phonon.local/models/' + encodeURIComponent(modelId);
+      const modelConfig = {
+        weights: {
+          q8: base + '/' + weightFileName
+        },
+        tokenizer: base + '/tokenizer.json',
+        config: base + '/config.json',
+        voices: {
+          default: base + '/default-voice.safetensors'
+        },
+        defaultVoice: 'default'
+      };
+
       const loadOptions = {
         lang: lang || 'en',
         quant: 'q8',
-        model: {
-          weights: {
-            q8: base + '/' + weightFileName
-          },
-          tokenizer: base + '/tokenizer.json',
-          config: base + '/config.json',
-          voices: {
-            default: base + '/default-voice.safetensors'
-          },
-          defaultVoice: 'default'
-        }
+        device: requestedDevice,
+        threads: optimalThreads,
+        warmup: Boolean(warmupEnabled),
+        model: modelConfig
       };
 
-      currentTts = await PhononTTS.load(loadOptions);
+      try {
+        currentTts = await PhononTTS.load(loadOptions);
+        const reportedDev = String(currentTts.device || requestedDevice).toLowerCase();
+        if (reportedDev.includes('gpu') || (requestedDevice === 'auto' && caps.hasWebGpu && !reportedDev.includes('cpu'))) {
+          activeBackendLabel = 'WebGPU';
+        } else {
+          activeBackendLabel = optimalThreads > 1 ? ('WASM SIMD · ' + optimalThreads + 'T') : 'WASM SIMD · 1T';
+        }
+      } catch (primaryErr) {
+        if (requestedDevice !== 'cpu') {
+          logStatus('WebGPU/Auto load fallback to CPU: ' + (primaryErr?.message || primaryErr));
+          loadOptions.device = 'cpu';
+          loadOptions.threads = optimalThreads;
+          currentTts = await PhononTTS.load(loadOptions);
+          activeBackendLabel = optimalThreads > 1 ? ('WASM SIMD · ' + optimalThreads + 'T') : 'WASM SIMD · 1T';
+        } else {
+          throw primaryErr;
+        }
+      }
+
       loadedModelKey = modelKey;
       const sampleRate = currentTts.sampleRate || 24000;
-      BRIDGE.onModelLoaded(modelId, modelName, sampleRate);
+      BRIDGE.onModelLoaded(modelId, modelName, sampleRate, activeBackendLabel);
     } catch (err) {
       const msg = err?.message || String(err);
       BRIDGE.onEngineError('Failed to load ' + modelName + ': ' + msg);
@@ -168,7 +219,6 @@
       } else if (typeof currentTts.synth === 'function') {
         const pcm = await currentTts.synth(text, opts);
         if (!controller.signal.aborted && pcm && pcm.length > 0) {
-          // Slice into 80ms frames for responsive waveform feedback
           const frameLen = Math.max(1, Math.floor(sampleRate * 0.08));
           for (let offset = 0; offset < pcm.length; offset += frameLen) {
             if (controller.signal.aborted) break;

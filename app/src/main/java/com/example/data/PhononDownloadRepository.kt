@@ -19,6 +19,11 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 
+class GatedModelAccessException(
+  val spec: PhononModelSpec,
+  message: String,
+) : IOException(message)
+
 class PhononDownloadRepository(private val context: Context) {
 
   val modelsRootDir: File = File(context.filesDir, "phonon_models").apply { mkdirs() }
@@ -132,16 +137,18 @@ class PhononDownloadRepository(private val context: Context) {
 
         call.execute().use { response ->
           if (!response.isSuccessful) {
-            val friendlyError = when (response.code) {
+            when (response.code) {
               401, 403 -> if (spec.isGated) {
-                "Gated model requires a Hugging Face read token after accepting terms on huggingface.co/${spec.repoId}."
+                throw GatedModelAccessException(
+                  spec = spec,
+                  message = "Access required for ${spec.name} (CC BY-NC 4.0). Accept the license on huggingface.co/${spec.repoId} and add your Hugging Face read token.",
+                )
               } else {
-                "Access denied (HTTP ${response.code}) while downloading $fileName."
+                throw IOException("Access denied (HTTP ${response.code}) while downloading $fileName.")
               }
-              404 -> "File $fileName was not found in ${spec.repoId}."
-              else -> "Download failed (HTTP ${response.code}) for $fileName."
+              404 -> throw IOException("File $fileName was not found in ${spec.repoId}.")
+              else -> throw IOException("Download failed (HTTP ${response.code}) for $fileName.")
             }
-            throw IOException(friendlyError)
           }
 
           val body = response.body ?: throw IOException("Empty response body for $fileName.")
@@ -155,7 +162,7 @@ class PhononDownloadRepository(private val context: Context) {
           val partFile = File(targetDir, "$fileName.part")
           body.byteStream().use { input ->
             FileOutputStream(partFile).use { output ->
-              val buffer = ByteArray(32 * 1024)
+              val buffer = ByteArray(64 * 1024)
               var read: Int
               var lastEmitMs = 0L
               while (input.read(buffer).also { read = it } != -1) {
@@ -163,7 +170,7 @@ class PhononDownloadRepository(private val context: Context) {
                 output.write(buffer, 0, read)
                 cumulativeBytes += read
                 val now = System.currentTimeMillis()
-                if (now - lastEmitMs >= 100L) {
+                if (now - lastEmitMs >= 90L) {
                   lastEmitMs = now
                   val denom = dynamicTotal.coerceAtLeast(cumulativeBytes.coerceAtLeast(1L))
                   onProgress(

@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -15,8 +18,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
@@ -25,6 +30,7 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SettingsVoice
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -35,6 +41,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -56,6 +63,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -70,23 +79,54 @@ import com.example.data.model.VoiceDownloadState
 import com.example.ui.PhononUiState
 import com.example.ui.components.formatBytes
 
+private enum class ModelFilter(val label: String) {
+  All("All (17)"),
+  Open("Open 31M"),
+  Multilingual("Multilingual"),
+  Languages40M("40M Languages"),
+  Installed("Installed"),
+}
+
 @Composable
 fun ModelsScreen(
   uiState: PhononUiState,
   initialSubTab: Int = 0,
-  onDownloadModel: (PhononModelSpec) -> Unit,
+  onRequestDownloadModel: (PhononModelSpec) -> Unit,
   onCancelModelDownload: (PhononModelSpec) -> Unit,
   onActivateModel: (PhononModelSpec) -> Unit,
   onDeleteModel: (PhononModelSpec) -> Unit,
-  onSaveHfToken: (String) -> Unit,
+  onSaveHfToken: (String, PhononModelSpec?) -> Unit,
+  onDismissGatedPrompt: () -> Unit,
+  onOpenSystemTtsSettings: () -> Unit,
   onRefreshVoices: () -> Unit,
   onSelectOrDownloadVoice: (PhononVoiceSpec) -> Unit,
   onDeleteVoice: (PhononVoiceSpec) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   var selectedSubTab by rememberSaveable(initialSubTab) { mutableIntStateOf(initialSubTab) }
+  var modelFilter by rememberSaveable { mutableStateOf(ModelFilter.All) }
+  var modelSearch by rememberSaveable { mutableStateOf("") }
   var voiceSearch by rememberSaveable { mutableStateOf("") }
-  var showTokenDialog by rememberSaveable { mutableStateOf(false) }
+  var showManualTokenDialog by rememberSaveable { mutableStateOf(false) }
+
+  val filteredModels = remember(modelFilter, modelSearch, uiState.modelStates) {
+    val q = modelSearch.trim().lowercase()
+    PhononCatalog.models.filter { spec ->
+      val matchesFilter = when (modelFilter) {
+        ModelFilter.All -> true
+        ModelFilter.Open -> !spec.isGated
+        ModelFilter.Multilingual -> spec.supportedLanguages.size > 1
+        ModelFilter.Languages40M -> spec.isGated && spec.supportedLanguages.size == 1
+        ModelFilter.Installed -> uiState.modelStates[spec.id] is ModelDownloadState.Downloaded
+      }
+      val matchesQuery = q.isEmpty() ||
+        spec.name.lowercase().contains(q) ||
+        spec.repoId.lowercase().contains(q) ||
+        spec.supportedLanguages.any { it.lowercase().contains(q) } ||
+        spec.tagline.lowercase().contains(q)
+      matchesFilter && matchesQuery
+    }
+  }
 
   val filteredVoices = remember(uiState.voices, voiceSearch) {
     val q = voiceSearch.trim().lowercase()
@@ -111,18 +151,19 @@ fun ModelsScreen(
       contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      // Storage summary + HF Token shortcut card
+      // Storage overview + System TTS engine shortcut + HF Key status
       item {
-        StorageOverviewCard(
+        StorageAndSystemTtsCard(
           storageUsedBytes = uiState.storageUsedBytes,
           freeSpaceBytes = uiState.freeSpaceBytes,
           installedModelsCount = uiState.downloadedModels.size,
           hasHfToken = uiState.settings.hfToken.isNotBlank(),
-          onConfigureTokenClick = { showTokenDialog = true },
+          onConfigureTokenClick = { showManualTokenDialog = true },
+          onOpenSystemTtsClick = onOpenSystemTtsSettings,
         )
       }
 
-      // Segmented switch between Models & Catalog Voices
+      // Segmented switch between Models (17) & Catalog Voices
       item {
         SingleChoiceSegmentedButtonRow(
           modifier = Modifier.fillMaxWidth(),
@@ -147,25 +188,102 @@ fun ModelsScreen(
       }
 
       if (selectedSubTab == 0) {
-        items(PhononCatalog.models, key = { it.id }) { spec ->
-          val state = uiState.modelStates[spec.id] ?: ModelDownloadState.NotDownloaded
-          val isActive = uiState.settings.activeModelId == spec.id && state is ModelDownloadState.Downloaded
-          ModelCard(
-            spec = spec,
-            downloadState = state,
-            isActive = isActive,
-            hasHfToken = uiState.settings.hfToken.isNotBlank(),
-            onDownload = {
-              if (spec.isGated && uiState.settings.hfToken.isBlank()) {
-                showTokenDialog = true
-              } else {
-                onDownloadModel(spec)
+        // Model search + filter chips for all 17 models
+        item {
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+              value = modelSearch,
+              onValueChange = { modelSearch = it },
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("model_search_input"),
+              singleLine = true,
+              placeholder = { Text("Search 15 languages (Japanese, Hindi, Arabic, French…)") },
+              leadingIcon = {
+                Icon(
+                  imageVector = Icons.Outlined.Search,
+                  contentDescription = null,
+                  modifier = Modifier.size(18.dp),
+                )
+              },
+              trailingIcon = {
+                if (modelSearch.isNotEmpty()) {
+                  IconButton(onClick = { modelSearch = "" }) {
+                    Icon(
+                      imageVector = Icons.Rounded.Close,
+                      contentDescription = stringResource(R.string.action_clear),
+                      modifier = Modifier.size(18.dp),
+                    )
+                  }
+                }
+              },
+              shape = MaterialTheme.shapes.medium,
+            )
+
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              ModelFilter.entries.forEach { filter ->
+                val label = if (filter == ModelFilter.Installed) {
+                  "Installed (${uiState.downloadedModels.size})"
+                } else {
+                  filter.label
+                }
+                FilterChip(
+                  selected = modelFilter == filter,
+                  onClick = { modelFilter = filter },
+                  label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                  modifier = Modifier.testTag("model_filter_${filter.name.lowercase()}"),
+                )
               }
-            },
-            onCancel = { onCancelModelDownload(spec) },
-            onActivate = { onActivateModel(spec) },
-            onDelete = { onDeleteModel(spec) },
-          )
+            }
+          }
+        }
+
+        if (filteredModels.isEmpty()) {
+          item {
+            Surface(
+              shape = MaterialTheme.shapes.large,
+              color = MaterialTheme.colorScheme.surface,
+              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+              Column(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                Text(
+                  text = "No matching Phonon models",
+                  style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                  text = "Try clearing your search or switching back to All (17).",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+          }
+        } else {
+          items(filteredModels, key = { it.id }) { spec ->
+            val state = uiState.modelStates[spec.id] ?: ModelDownloadState.NotDownloaded
+            val isActive = uiState.settings.activeModelId == spec.id && state is ModelDownloadState.Downloaded
+            ModelCard(
+              spec = spec,
+              downloadState = state,
+              isActive = isActive,
+              hasHfToken = uiState.settings.hfToken.isNotBlank(),
+              onDownload = { onRequestDownloadModel(spec) },
+              onCancel = { onCancelModelDownload(spec) },
+              onActivate = { onActivateModel(spec) },
+              onDelete = { onDeleteModel(spec) },
+            )
+          }
         }
       } else {
         item {
@@ -244,25 +362,35 @@ fun ModelsScreen(
     }
   }
 
-  if (showTokenDialog) {
-    HfTokenDialog(
+  val gatedSpec = uiState.gatedModelPrompt
+  if (gatedSpec != null) {
+    GatedLicenseTokenDialog(
+      spec = gatedSpec,
       currentToken = uiState.settings.hfToken,
-      onDismiss = { showTokenDialog = false },
-      onSave = { token ->
-        onSaveHfToken(token)
-        showTokenDialog = false
+      onDismiss = onDismissGatedPrompt,
+      onSaveAndDownload = { token -> onSaveHfToken(token, gatedSpec) },
+    )
+  } else if (showManualTokenDialog) {
+    GatedLicenseTokenDialog(
+      spec = null,
+      currentToken = uiState.settings.hfToken,
+      onDismiss = { showManualTokenDialog = false },
+      onSaveAndDownload = { token ->
+        onSaveHfToken(token, null)
+        showManualTokenDialog = false
       },
     )
   }
 }
 
 @Composable
-private fun StorageOverviewCard(
+private fun StorageAndSystemTtsCard(
   storageUsedBytes: Long,
   freeSpaceBytes: Long,
   installedModelsCount: Int,
   hasHfToken: Boolean,
   onConfigureTokenClick: () -> Unit,
+  onOpenSystemTtsClick: () -> Unit,
 ) {
   Surface(
     shape = MaterialTheme.shapes.large,
@@ -291,7 +419,7 @@ private fun StorageOverviewCard(
           )
           Column {
             Text(
-              text = "On-Device Storage",
+              text = "On-Device Models & System TTS",
               style = MaterialTheme.typography.titleMedium,
             )
             Text(
@@ -307,7 +435,7 @@ private fun StorageOverviewCard(
           color = MaterialTheme.colorScheme.secondaryContainer,
         ) {
           Text(
-            text = "$installedModelsCount READY",
+            text = "$installedModelsCount INSTALLED",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSecondaryContainer,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -317,26 +445,39 @@ private fun StorageOverviewCard(
 
       Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        Text(
-          text = "31M is open. Add an HF token only for gated 40M models.",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          modifier = Modifier.weight(1f),
-        )
-        TextButton(
+        FilledTonalButton(
+          onClick = onOpenSystemTtsClick,
+          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+          modifier = Modifier
+            .weight(1f)
+            .height(44.dp)
+            .testTag("open_system_tts_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.SettingsVoice,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+          )
+          Spacer(modifier = Modifier.width(6.dp))
+          Text("System TTS Engine", maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+
+        OutlinedButton(
           onClick = onConfigureTokenClick,
-          modifier = Modifier.testTag("configure_hf_token_button"),
+          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+          modifier = Modifier
+            .height(44.dp)
+            .testTag("configure_hf_token_button"),
         ) {
           Icon(
             imageVector = Icons.Outlined.Key,
             contentDescription = stringResource(R.string.cd_hf_token),
             modifier = Modifier.size(16.dp),
           )
-          Spacer(modifier = Modifier.width(4.dp))
-          Text(if (hasHfToken) "HF Token Set" else "HF Token")
+          Spacer(modifier = Modifier.width(6.dp))
+          Text(if (hasHfToken) "HF Key Set" else "HF Key")
         }
       }
     }
@@ -371,15 +512,16 @@ private fun ModelCard(
         .padding(16.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-      // Badges row
       Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
         if (spec.isPhoneRecommended && !spec.isGated) {
           BadgePill(
-            text = "BEST FOR PHONE",
+            text = "FASTEST · OPEN",
             containerColor = MaterialTheme.colorScheme.primaryContainer,
             contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
             leadingIcon = {
@@ -403,7 +545,7 @@ private fun ModelCard(
         )
         if (spec.isGated) {
           BadgePill(
-            text = if (hasHfToken) "GATED · READY" else "HF TOKEN",
+            text = if (hasHfToken) "CC BY-NC · KEY SET" else "CC BY-NC · HF KEY",
             containerColor = MaterialTheme.colorScheme.tertiaryContainer,
             contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
             leadingIcon = {
@@ -557,14 +699,14 @@ private fun ModelCard(
               .testTag("download_model_${spec.id}"),
           ) {
             Icon(
-              imageVector = Icons.Rounded.Download,
+              imageVector = if (spec.isGated && !hasHfToken) Icons.Outlined.Key else Icons.Rounded.Download,
               contentDescription = null,
               modifier = Modifier.size(18.dp),
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
               if (spec.isGated && !hasHfToken) {
-                "Set HF Token to Download"
+                "Add HF Key & Download (~${spec.approxSizeMb} MB)"
               } else {
                 "Download (~${spec.approxSizeMb} MB)"
               },
@@ -719,8 +861,8 @@ private fun VoiceCard(
 @Composable
 private fun BadgePill(
   text: String,
-  containerColor: androidx.compose.ui.graphics.Color,
-  contentColor: androidx.compose.ui.graphics.Color,
+  containerColor: Color,
+  contentColor: Color,
   leadingIcon: (@Composable () -> Unit)? = null,
 ) {
   Surface(
@@ -746,27 +888,76 @@ private fun BadgePill(
 }
 
 @Composable
-private fun HfTokenDialog(
+private fun GatedLicenseTokenDialog(
+  spec: PhononModelSpec?,
   currentToken: String,
   onDismiss: () -> Unit,
-  onSave: (String) -> Unit,
+  onSaveAndDownload: (String) -> Unit,
 ) {
-  var tokenInput by rememberSaveable { mutableStateOf(currentToken) }
+  var tokenInput by rememberSaveable(spec?.id) { mutableStateOf(currentToken) }
+  val context = LocalContext.current
+
+  val openUrl: (String) -> Unit = { url ->
+    runCatching {
+      context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    }
+  }
 
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("Hugging Face Read Token") },
+    title = {
+      Text(
+        text = if (spec != null) "Unlock ${spec.name}" else "Hugging Face Key (CC BY-NC 4.0)",
+      )
+    },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
-          text = "Phonon 31M English is open and needs no token. For gated Phonon 40M multilingual models, accept the CC BY-NC 4.0 terms on Hugging Face and paste a read token here. Stored locally on your device.",
+          text = if (spec != null) {
+            "${spec.repoId} is licensed under CC BY-NC 4.0 (non-commercial) and gated on Hugging Face. Accept the license on Hugging Face, then paste your free Read token below."
+          } else {
+            "Phonon 31M English is open (Apache 2.0) and needs no key. All Phonon 40M models use the CC BY-NC 4.0 license and require a free Hugging Face Read token after accepting their terms."
+          },
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+
+        if (spec != null) {
+          OutlinedButton(
+            onClick = { openUrl(PhononCatalog.huggingFaceUrl(spec.repoId)) },
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("open_hf_license_button"),
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("1. Accept CC BY-NC 4.0 on Hugging Face")
+          }
+        }
+
+        OutlinedButton(
+          onClick = { openUrl(PhononCatalog.HF_TOKENS_URL) },
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("open_hf_tokens_page_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.Key,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+          )
+          Spacer(modifier = Modifier.width(6.dp))
+          Text(if (spec != null) "2. Create / Copy Read Token" else "Open Hugging Face Tokens")
+        }
+
         OutlinedTextField(
           value = tokenInput,
           onValueChange = { tokenInput = it },
-          label = { Text("hf_…") },
+          label = { Text("Hugging Face Read Key (hf_…)") },
           singleLine = true,
           visualTransformation = PasswordVisualTransformation(),
           modifier = Modifier
@@ -777,10 +968,11 @@ private fun HfTokenDialog(
     },
     confirmButton = {
       Button(
-        onClick = { onSave(tokenInput) },
+        onClick = { onSaveAndDownload(tokenInput) },
+        enabled = spec == null || tokenInput.isNotBlank(),
         modifier = Modifier.testTag("save_hf_token_button"),
       ) {
-        Text("Save")
+        Text(if (spec != null) "Save Key & Download" else "Save Key")
       }
     },
     dismissButton = {

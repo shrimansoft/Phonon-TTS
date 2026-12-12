@@ -22,6 +22,8 @@ import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,20 +38,38 @@ import kotlinx.coroutines.launch
 import okhttp3.Request
 import org.json.JSONObject
 
+interface SystemTtsStreamReceiver {
+  fun onAudioStart(sampleRate: Int)
+  fun onPcmChunk(pcm16Bytes: ByteArray)
+  fun onComplete()
+  fun onError(message: String)
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class PhononRuntimeEngine(
   private val context: Context,
   private val repository: PhononDownloadRepository,
-  private val onClipSaved: (SavedClip) -> Unit,
 ) {
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private val audioDispatcher = Dispatchers.IO.limitedParallelism(1)
   private val audioPlayer = NativePcmAudioPlayer()
 
+  @Volatile
+  private var onClipSavedListener: ((SavedClip) -> Unit)? = null
+
   private var webView: WebView? = null
   private var bridgeReady = false
-  private var pendingModelLoad: Triple<PhononModelSpec, String, Long>? = null
+  private var pendingLoadRequest: ModelLoadRequest? = null
+
+  private data class ModelLoadRequest(
+    val spec: PhononModelSpec,
+    val languageCode: String,
+    val accelMode: String,
+    val cpuThreads: Int,
+    val warmupEnabled: Boolean,
+    val latch: CountDownLatch? = null,
+  )
 
   private val requestCounter = AtomicLong(0L)
 
@@ -75,15 +95,33 @@ class PhononRuntimeEngine(
   private var activeModelSpec: PhononModelSpec? = null
 
   @Volatile
+  private var activeLanguageCode: String = "en"
+
+  @Volatile
   private var activeVoiceName: String = "Reuben"
 
   @Volatile
   private var activeSpeed: Float = 1.0f
 
+  @Volatile
+  private var systemReceiver: SystemTtsStreamReceiver? = null
+
+  @Volatile
+  private var systemStreamStarted: Boolean = false
+
+  @Volatile
+  private var systemCompletionLatch: CountDownLatch? = null
+
+  @Volatile
+  private var activeModelLoadLatch: CountDownLatch? = null
+
   private var clipPlaybackJob: Job? = null
 
   private val _engineStatus = MutableStateFlow<EngineStatus>(EngineStatus.NoModel)
   val engineStatus: StateFlow<EngineStatus> = _engineStatus.asStateFlow()
+
+  private val _runtimeBackend = MutableStateFlow("AUTO")
+  val runtimeBackend: StateFlow<String> = _runtimeBackend.asStateFlow()
 
   private val _waveformBars = MutableStateFlow(List(WAVEFORM_BAR_COUNT) { 0.08f })
   val waveformBars: StateFlow<List<Float>> = _waveformBars.asStateFlow()
@@ -100,24 +138,110 @@ class PhononRuntimeEngine(
   private val _lastClip = MutableStateFlow<SavedClip?>(null)
   val lastClip: StateFlow<SavedClip?> = _lastClip.asStateFlow()
 
+  fun setOnClipSavedListener(listener: ((SavedClip) -> Unit)?) {
+    onClipSavedListener = listener
+  }
+
   fun setNoModelState() {
     _engineStatus.value = EngineStatus.NoModel
   }
 
-  fun loadModel(spec: PhononModelSpec, languageCode: String) {
+  fun loadModel(
+    spec: PhononModelSpec,
+    languageCode: String,
+    accelMode: String = "auto",
+    cpuThreads: Int = 0,
+    warmupEnabled: Boolean = true,
+  ) {
     scope.launch(Dispatchers.Main) {
       if (!repository.isModelDownloaded(spec)) {
         _engineStatus.value = EngineStatus.NoModel
         return@launch
       }
       activeModelSpec = spec
+      activeLanguageCode = languageCode
       _engineStatus.value = EngineStatus.LoadingModel(spec.name)
       ensureWebViewInitialized()
+      val request = ModelLoadRequest(spec, languageCode, accelMode, cpuThreads, warmupEnabled)
       if (!bridgeReady) {
-        pendingModelLoad = Triple(spec, languageCode, System.currentTimeMillis())
+        pendingLoadRequest = request
         return@launch
       }
-      dispatchLoadModelToJs(spec, languageCode)
+      dispatchLoadModelToJs(request)
+    }
+  }
+
+  /**
+   * Blocking helper used by Android's TextToSpeechService background binder thread to load
+   * a model if needed and stream raw PCM16 chunks straight into Android's SynthesisCallback.
+   */
+  fun synthesizeForSystemServiceBlocking(
+    spec: PhononModelSpec,
+    languageCode: String,
+    text: String,
+    voiceId: String,
+    temperature: Float,
+    accelMode: String,
+    cpuThreads: Int,
+    warmupEnabled: Boolean,
+    receiver: SystemTtsStreamReceiver,
+  ) {
+    val cleanText = text.trim()
+    if (cleanText.isEmpty()) {
+      receiver.onComplete()
+      return
+    }
+
+    val currentStatus = _engineStatus.value
+    val needsLoad = activeModelSpec?.id != spec.id ||
+      activeLanguageCode != languageCode ||
+      currentStatus !is EngineStatus.Ready
+
+    if (needsLoad) {
+      val loadLatch = CountDownLatch(1)
+      activeModelLoadLatch = loadLatch
+      scope.launch(Dispatchers.Main) {
+        activeModelSpec = spec
+        activeLanguageCode = languageCode
+        _engineStatus.value = EngineStatus.LoadingModel(spec.name)
+        ensureWebViewInitialized()
+        val request = ModelLoadRequest(spec, languageCode, accelMode, cpuThreads, warmupEnabled, loadLatch)
+        if (!bridgeReady) {
+          pendingLoadRequest = request
+        } else {
+          dispatchLoadModelToJs(request)
+        }
+      }
+      val loaded = loadLatch.await(45, TimeUnit.SECONDS)
+      activeModelLoadLatch = null
+      if (!loaded || _engineStatus.value !is EngineStatus.Ready) {
+        receiver.onError("Phonon model failed to load in time.")
+        return
+      }
+    }
+
+    val doneLatch = CountDownLatch(1)
+    systemCompletionLatch = doneLatch
+    systemReceiver = receiver
+    systemStreamStarted = false
+
+    val reqId = requestCounter.incrementAndGet()
+    activeRequestId = reqId
+    activeSynthStartedAtMs = System.currentTimeMillis()
+    activeFirstChunkAtMs = null
+    activeTotalSamples = 0L
+    activeText = cleanText
+
+    scope.launch(Dispatchers.Main) {
+      val js = "window.phononBridge && window.phononBridge.synthesize(" +
+        "$reqId, ${JSONObject.quote(cleanText)}, ${JSONObject.quote(voiceId)}, $temperature);"
+      webView?.evaluateJavascript(js, null)
+    }
+
+    doneLatch.await(180, TimeUnit.SECONDS)
+    if (systemReceiver === receiver) {
+      systemReceiver = null
+      systemCompletionLatch = null
     }
   }
 
@@ -132,7 +256,7 @@ class PhononRuntimeEngine(
     if (cleanText.isEmpty()) return
 
     val spec = activeModelSpec
-    if (spec == null || _engineStatus.value !is EngineStatus.Ready && _engineStatus.value !is EngineStatus.Synthesizing) {
+    if (spec == null || (_engineStatus.value !is EngineStatus.Ready && _engineStatus.value !is EngineStatus.Synthesizing)) {
       _engineStatus.value = EngineStatus.Error("Download and load a Phonon model before speaking.")
       return
     }
@@ -148,6 +272,7 @@ class PhononRuntimeEngine(
       activeText = cleanText
       activeVoiceName = voiceName
       activeSpeed = playbackSpeed
+      systemReceiver = null
 
       _waveformBars.value = List(WAVEFORM_BAR_COUNT) { 0.1f }
       _metrics.value = SynthesisMetrics(sampleRate = 24000)
@@ -170,6 +295,10 @@ class PhononRuntimeEngine(
     clipPlaybackJob = null
     _playingClipId.value = null
     _clipProgress.value = 0f
+
+    systemReceiver = null
+    systemCompletionLatch?.countDown()
+    systemCompletionLatch = null
 
     scope.launch(Dispatchers.Main) {
       webView?.evaluateJavascript("window.phononBridge && window.phononBridge.cancel();", null)
@@ -267,17 +396,28 @@ class PhononRuntimeEngine(
     wv.loadUrl("https://$LOCAL_HOST/index.html")
   }
 
-  private fun dispatchLoadModelToJs(spec: PhononModelSpec, lang: String) {
+  private fun dispatchLoadModelToJs(req: ModelLoadRequest) {
     val js = "window.phononBridge && window.phononBridge.loadModel(" +
-      "${JSONObject.quote(spec.id)}, " +
-      "${JSONObject.quote(spec.name)}, " +
-      "${JSONObject.quote(lang)}, " +
-      "${JSONObject.quote(spec.weightFileName)});"
+      "${JSONObject.quote(req.spec.id)}, " +
+      "${JSONObject.quote(req.spec.name)}, " +
+      "${JSONObject.quote(req.languageCode)}, " +
+      "${JSONObject.quote(req.spec.weightFileName)}, " +
+      "${JSONObject.quote(req.accelMode)}, " +
+      "${req.cpuThreads}, " +
+      "${req.warmupEnabled});"
     webView?.evaluateJavascript(js, null)
   }
 
   private fun serveLocalResource(path: String): WebResourceResponse {
-    val corsHeaders = mapOf(
+    // COOP + COEP enable crossOriginIsolated (SharedArrayBuffer) for multi-threaded WASM SIMD!
+    val pageHeaders = mapOf(
+      "Access-Control-Allow-Origin" to "*",
+      "Cross-Origin-Opener-Policy" to "same-origin",
+      "Cross-Origin-Embedder-Policy" to "require-corp",
+      "Cross-Origin-Resource-Policy" to "cross-origin",
+      "Cache-Control" to "no-store",
+    )
+    val assetHeaders = mapOf(
       "Access-Control-Allow-Origin" to "*",
       "Cross-Origin-Resource-Policy" to "cross-origin",
       "Cache-Control" to "no-store",
@@ -286,41 +426,41 @@ class PhononRuntimeEngine(
     if (path == "/index.html" || path == "/" || path.isEmpty()) {
       return runCatching {
         val stream = context.assets.open("phonon_engine.html")
-        WebResourceResponse("text/html", "utf-8", 200, "OK", corsHeaders, stream)
+        WebResourceResponse("text/html", "utf-8", 200, "OK", pageHeaders, stream)
       }.getOrElse {
-        notFoundResponse(corsHeaders)
+        notFoundResponse(assetHeaders)
       }
     }
 
     if (path.startsWith("/models/")) {
       val relative = path.removePrefix("/models/")
-      val file = safeResolve(repository.modelsRootDir, relative) ?: return notFoundResponse(corsHeaders)
-      if (!file.exists() || !file.isFile) return notFoundResponse(corsHeaders)
+      val file = safeResolve(repository.modelsRootDir, relative) ?: return notFoundResponse(assetHeaders)
+      if (!file.exists() || !file.isFile) return notFoundResponse(assetHeaders)
       return WebResourceResponse(
         mimeTypeFor(file.name),
         null,
         200,
         "OK",
-        corsHeaders + ("Content-Length" to file.length().toString()),
+        assetHeaders + ("Content-Length" to file.length().toString()),
         FileInputStream(file),
       )
     }
 
     if (path.startsWith("/voices/")) {
       val relative = path.removePrefix("/voices/")
-      val file = safeResolve(repository.voicesRootDir, relative) ?: return notFoundResponse(corsHeaders)
-      if (!file.exists() || !file.isFile) return notFoundResponse(corsHeaders)
+      val file = safeResolve(repository.voicesRootDir, relative) ?: return notFoundResponse(assetHeaders)
+      if (!file.exists() || !file.isFile) return notFoundResponse(assetHeaders)
       return WebResourceResponse(
         "application/octet-stream",
         null,
         200,
         "OK",
-        corsHeaders + ("Content-Length" to file.length().toString()),
+        assetHeaders + ("Content-Length" to file.length().toString()),
         FileInputStream(file),
       )
     }
 
-    return notFoundResponse(corsHeaders)
+    return notFoundResponse(assetHeaders)
   }
 
   private fun serveCachedRuntimeResource(url: String): WebResourceResponse? {
@@ -415,9 +555,9 @@ class PhononRuntimeEngine(
     fun onBridgeReady() {
       scope.launch(Dispatchers.Main) {
         bridgeReady = true
-        pendingModelLoad?.let { (spec, lang, _) ->
-          pendingModelLoad = null
-          dispatchLoadModelToJs(spec, lang)
+        pendingLoadRequest?.let { req ->
+          pendingLoadRequest = null
+          dispatchLoadModelToJs(req)
         }
       }
     }
@@ -435,14 +575,16 @@ class PhononRuntimeEngine(
     }
 
     @JavascriptInterface
-    fun onModelLoaded(modelId: String, modelName: String, sampleRate: Int) {
+    fun onModelLoaded(modelId: String, modelName: String, sampleRate: Int, backendLabel: String) {
       scope.launch(Dispatchers.Main) {
+        _runtimeBackend.value = backendLabel.ifBlank { "WASM SIMD" }
         _metrics.value = _metrics.value.copy(sampleRate = sampleRate)
         _engineStatus.value = EngineStatus.Ready(
           modelId = modelId,
           modelName = modelName,
           sampleRate = sampleRate,
         )
+        activeModelLoadLatch?.countDown()
       }
     }
 
@@ -450,18 +592,31 @@ class PhononRuntimeEngine(
     fun onEngineError(message: String) {
       scope.launch(Dispatchers.Main) {
         _engineStatus.value = EngineStatus.Error(message)
+        activeModelLoadLatch?.countDown()
       }
     }
 
     @JavascriptInterface
     fun onPcmChunk(requestId: Long, base64Pcm: String, sampleRate: Int, rms: Float) {
       if (requestId != activeRequestId) return
+      val pcmBytes = Base64.decode(base64Pcm, Base64.DEFAULT)
+
+      // Fast direct path for Android system TextToSpeechService
+      val sysReceiver = systemReceiver
+      if (sysReceiver != null) {
+        if (!systemStreamStarted) {
+          systemStreamStarted = true
+          sysReceiver.onAudioStart(sampleRate)
+        }
+        sysReceiver.onPcmChunk(pcmBytes)
+        return
+      }
+
       val now = System.currentTimeMillis()
       val ttfa = activeFirstChunkAtMs ?: (now - activeSynthStartedAtMs).also {
         activeFirstChunkAtMs = it
       }
 
-      val pcmBytes = Base64.decode(base64Pcm, Base64.DEFAULT)
       activeTotalSamples += (pcmBytes.size / 2)
       val audioMs = (activeTotalSamples * 1000L) / sampleRate.coerceAtLeast(1)
       val elapsedMs = (now - activeSynthStartedAtMs).coerceAtLeast(1L)
@@ -497,6 +652,14 @@ class PhononRuntimeEngine(
     @JavascriptInterface
     fun onSynthesisComplete(requestId: Long, totalSamples: Long, sampleRate: Int) {
       if (requestId != activeRequestId) return
+
+      val sysReceiver = systemReceiver
+      if (sysReceiver != null) {
+        sysReceiver.onComplete()
+        systemCompletionLatch?.countDown()
+        return
+      }
+
       val spec = activeModelSpec
       val elapsedMs = (System.currentTimeMillis() - activeSynthStartedAtMs).coerceAtLeast(1L)
       val ttfa = activeFirstChunkAtMs
@@ -529,7 +692,7 @@ class PhononRuntimeEngine(
         scope.launch(Dispatchers.Main) {
           if (savedClip != null) {
             _lastClip.value = savedClip
-            onClipSaved(savedClip)
+            onClipSavedListener?.invoke(savedClip)
           }
           _metrics.value = SynthesisMetrics(
             ttfaMs = ttfa,
@@ -547,6 +710,13 @@ class PhononRuntimeEngine(
 
     @JavascriptInterface
     fun onSynthesisCancelled(requestId: Long) {
+      val sysReceiver = systemReceiver
+      if (sysReceiver != null) {
+        sysReceiver.onComplete()
+        systemCompletionLatch?.countDown()
+        return
+      }
+
       scope.launch(audioDispatcher) {
         audioPlayer.stopAll()
       }
@@ -560,6 +730,13 @@ class PhononRuntimeEngine(
 
     @JavascriptInterface
     fun onSynthesisError(requestId: Long, message: String) {
+      val sysReceiver = systemReceiver
+      if (sysReceiver != null) {
+        sysReceiver.onError(message)
+        systemCompletionLatch?.countDown()
+        return
+      }
+
       scope.launch(audioDispatcher) {
         audioPlayer.stopAll()
       }

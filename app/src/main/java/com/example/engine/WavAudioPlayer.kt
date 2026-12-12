@@ -4,6 +4,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.PlaybackParams
+import android.os.Build
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -29,8 +30,8 @@ object WavEncoder {
       putInt(chunkSize)
       put("WAVE".toByteArray(Charsets.US_ASCII))
       put("fmt ".toByteArray(Charsets.US_ASCII))
-      putInt(16) // PCM subchunk size
-      putShort(1) // PCM format
+      putInt(16)
+      putShort(1)
       putShort(channels.toShort())
       putInt(sampleRate)
       putInt(byteRate)
@@ -61,20 +62,9 @@ class NativePcmAudioPlayer {
   private var stopClipPlaybackFlag = false
 
   private val pcmAccumulator = ByteArrayOutputStream()
-  private var activeSampleRate: Int = 24000
 
-  fun beginStream(sampleRate: Int, speed: Float) {
-    stopAll()
-    activeSampleRate = sampleRate
-    pcmAccumulator.reset()
-
-    val minBuf = AudioTrack.getMinBufferSize(
-      sampleRate,
-      AudioFormat.CHANNEL_OUT_MONO,
-      AudioFormat.ENCODING_PCM_16BIT,
-    ).coerceAtLeast(sampleRate / 2)
-
-    val track = AudioTrack.Builder()
+  private fun buildLowLatencyTrack(sampleRate: Int, bufferBytes: Int): AudioTrack {
+    val builder = AudioTrack.Builder()
       .setAudioAttributes(
         AudioAttributes.Builder()
           .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -88,12 +78,28 @@ class NativePcmAudioPlayer {
           .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
           .build(),
       )
-      .setBufferSizeInBytes(minBuf * 2)
+      .setBufferSizeInBytes(bufferBytes)
       .setTransferMode(AudioTrack.MODE_STREAM)
-      .build()
 
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+    }
+    return builder.build()
+  }
+
+  fun beginStream(sampleRate: Int, speed: Float) {
+    stopAll()
+    pcmAccumulator.reset()
+
+    val minBuf = AudioTrack.getMinBufferSize(
+      sampleRate,
+      AudioFormat.CHANNEL_OUT_MONO,
+      AudioFormat.ENCODING_PCM_16BIT,
+    ).coerceAtLeast(3840)
+
+    val track = buildLowLatencyTrack(sampleRate, minBuf * 2)
     runCatching {
-      track.playbackParams = PlaybackParams().setSpeed(speed.coerceIn(0.65f, 1.6f))
+      track.playbackParams = PlaybackParams().setSpeed(speed.coerceIn(0.50f, 2.00f))
     }
     track.play()
     streamTrack = track
@@ -141,33 +147,16 @@ class NativePcmAudioPlayer {
       sampleRate,
       AudioFormat.CHANNEL_OUT_MONO,
       AudioFormat.ENCODING_PCM_16BIT,
-    ).coerceAtLeast(4096)
+    ).coerceAtLeast(3840)
 
-    val track = AudioTrack.Builder()
-      .setAudioAttributes(
-        AudioAttributes.Builder()
-          .setUsage(AudioAttributes.USAGE_MEDIA)
-          .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-          .build(),
-      )
-      .setAudioFormat(
-        AudioFormat.Builder()
-          .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-          .setSampleRate(sampleRate)
-          .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-          .build(),
-      )
-      .setBufferSizeInBytes(minBuf * 2)
-      .setTransferMode(AudioTrack.MODE_STREAM)
-      .build()
-
+    val track = buildLowLatencyTrack(sampleRate, minBuf * 2)
     runCatching {
-      track.playbackParams = PlaybackParams().setSpeed(speed.coerceIn(0.65f, 1.6f))
+      track.playbackParams = PlaybackParams().setSpeed(speed.coerceIn(0.50f, 2.00f))
     }
     track.play()
     playbackTrack = track
 
-    val chunkBytes = ((sampleRate * 2) * 0.06f).toInt().coerceAtLeast(1024) and 0x7FFFFFFE
+    val chunkBytes = ((sampleRate * 2) * 0.05f).toInt().coerceAtLeast(1024) and 0x7FFFFFFE
     var offset = 0
     try {
       while (offset < pcmBytes.size && !stopClipPlaybackFlag) {

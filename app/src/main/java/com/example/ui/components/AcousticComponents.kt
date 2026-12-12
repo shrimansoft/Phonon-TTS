@@ -108,6 +108,7 @@ fun AcousticWaveformDeck(
   metrics: SynthesisMetrics,
   activeModelShortName: String,
   activeVoiceName: String,
+  runtimeBackend: String,
   isPlayingClip: Boolean,
   modifier: Modifier = Modifier,
 ) {
@@ -228,8 +229,8 @@ fun AcousticWaveformDeck(
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
         TelemetryChip(
-          label = "RATE",
-          value = "${metrics.sampleRate / 1000} kHz",
+          label = "ENGINE",
+          value = runtimeBackend,
         )
         TelemetryChip(
           label = "TTFA",
@@ -241,7 +242,7 @@ fun AcousticWaveformDeck(
         )
         TelemetryChip(
           label = "SPEED",
-          value = metrics.realTimeFactor?.let { String.format(Locale.US, "%.1fx", it) } ?: "--",
+          value = metrics.realTimeFactor?.let { String.format(Locale.US, "%.1fx", it) } ?: "${metrics.sampleRate / 1000}kHz",
         )
       }
     }

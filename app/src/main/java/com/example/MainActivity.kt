@@ -111,7 +111,6 @@ private fun PhononStudioApp(
   var currentDestination by rememberSaveable { mutableStateOf(AppDestination.Speak) }
   var modelsInitialSubTab by rememberSaveable { mutableIntStateOf(0) }
 
-  // Return to Speak tab on back press from secondary destinations
   BackHandler(enabled = currentDestination != AppDestination.Speak) {
     currentDestination = AppDestination.Speak
   }
@@ -127,6 +126,14 @@ private fun PhononStudioApp(
   val shareClip: (com.example.data.model.SavedClip) -> Unit = { clip ->
     viewModel.buildShareIntent(clip)?.let { shareIntent ->
       context.startActivity(Intent.createChooser(shareIntent, "Share Phonon WAV Audio"))
+    }
+  }
+
+  val openSystemTtsSettings: () -> Unit = {
+    runCatching {
+      context.startActivity(Intent("com.android.settings.TTS_SETTINGS"))
+    }.onFailure {
+      viewModel.showMessage("Open Android Settings → System → Text-to-speech output to select Phonon TTS.")
     }
   }
 
@@ -151,7 +158,7 @@ private fun PhononStudioApp(
               )
               Text(
                 text = when (currentDestination) {
-                  AppDestination.Speak -> "xn-ptts · ${uiState.activeModel.shortName} on-device"
+                  AppDestination.Speak -> "xn-ptts · ${uiState.activeModel.shortName} · ${uiState.runtimeBackend}"
                   AppDestination.Models -> stringResource(R.string.models_subtitle)
                   AppDestination.Library -> stringResource(R.string.library_subtitle)
                 },
@@ -260,12 +267,14 @@ private fun PhononStudioApp(
               onStopClick = viewModel::stopAudio,
               onReplayLastClick = viewModel::replayLastClip,
               onShareClipClick = shareClip,
-              onDownloadRecommendedClick = viewModel::downloadModel,
+              onDownloadRecommendedClick = viewModel::requestDownloadModel,
               onCancelDownloadClick = viewModel::cancelModelDownload,
               onSelectVoice = viewModel::selectVoice,
               onSelectLanguage = viewModel::selectLanguage,
               onTemperatureChange = viewModel::updateTemperature,
               onSpeedChange = viewModel::updatePlaybackSpeed,
+              onAccelerationModeChange = viewModel::updateAccelerationMode,
+              onWarmupChange = viewModel::updateWarmupEnabled,
               onRetryLoadModel = viewModel::retryLoadActiveModel,
               onOpenModelsTab = {
                 modelsInitialSubTab = 0
@@ -280,11 +289,13 @@ private fun PhononStudioApp(
             AppDestination.Models -> ModelsScreen(
               uiState = uiState,
               initialSubTab = modelsInitialSubTab,
-              onDownloadModel = viewModel::downloadModel,
+              onRequestDownloadModel = viewModel::requestDownloadModel,
               onCancelModelDownload = viewModel::cancelModelDownload,
               onActivateModel = viewModel::activateModel,
               onDeleteModel = viewModel::deleteModel,
               onSaveHfToken = viewModel::saveHfToken,
+              onDismissGatedPrompt = viewModel::dismissGatedModelPrompt,
+              onOpenSystemTtsSettings = openSystemTtsSettings,
               onRefreshVoices = viewModel::refreshVoiceCatalog,
               onSelectOrDownloadVoice = viewModel::selectVoice,
               onDeleteVoice = viewModel::deleteVoice,

@@ -7,6 +7,7 @@ object PhononCatalog {
 
   const val VOICES_REPO_ID = "gradium/phonon-voices"
   const val DEFAULT_VOICE_ID = "default"
+  const val HF_TOKENS_URL = "https://huggingface.co/settings/tokens"
 
   val models: List<PhononModelSpec> = listOf(
     PhononModelSpec(
@@ -22,7 +23,7 @@ object PhononCatalog {
       license = "Apache 2.0",
       isGated = false,
       isPhoneRecommended = true,
-      tagline = "Ultra-lightweight 65 MB English checkpoint built for fast CPU synthesis on phones. Open download, no login required.",
+      tagline = "Fastest 65 MB English checkpoint built for phones. Open Apache 2.0 download — no Hugging Face key required.",
       sampleText = "Phonon is running right here on your phone, streaming crisp twenty-four kilohertz speech with zero cloud round-trips.",
     ),
     PhononModelSpec(
@@ -38,7 +39,7 @@ object PhononCatalog {
       license = "CC BY-NC 4.0",
       isGated = true,
       isPhoneRecommended = true,
-      tagline = "Compact 75 MB five-language model covering English, French, German, Spanish, and Portuguese in one download.",
+      tagline = "Five languages (English, French, German, Spanish, Portuguese) in one compact 75 MB checkpoint.",
       sampleText = "Compact neural speech models bring natural multilingual voices directly to mobile hardware.",
     ),
     PhononModelSpec(
@@ -54,12 +55,12 @@ object PhononCatalog {
       license = "CC BY-NC 4.0",
       isGated = true,
       isPhoneRecommended = false,
-      tagline = "Higher-capacity English checkpoint with richer prosody while staying under 80 MB quantized.",
+      tagline = "Dedicated 40M English model with richer prosody while staying under 80 MB quantized.",
       sampleText = "With forty million parameters quantized to eight bits, every syllable stays clear and expressive offline.",
     ),
     PhononModelSpec(
       id = "phonon-40m-fr",
-      name = "Phonon 40M Français",
+      name = "Phonon 40M French",
       shortName = "40M FR",
       repoId = "gradium/phonon-40m-fr",
       defaultLang = "fr",
@@ -70,12 +71,12 @@ object PhononCatalog {
       license = "CC BY-NC 4.0",
       isGated = true,
       isPhoneRecommended = false,
-      tagline = "Dedicated French voice checkpoint optimized for natural liaison and low-latency phone streaming.",
+      tagline = "Dedicated French (Français) checkpoint optimized for natural liaison and low-latency phone streaming.",
       sampleText = "Bonjour ! Phonon génère une voix naturelle directement sur votre téléphone, sans connexion au cloud.",
     ),
     PhononModelSpec(
       id = "phonon-40m-de",
-      name = "Phonon 40M Deutsch",
+      name = "Phonon 40M German",
       shortName = "40M DE",
       repoId = "gradium/phonon-40m-de",
       defaultLang = "de",
@@ -86,12 +87,12 @@ object PhononCatalog {
       license = "CC BY-NC 4.0",
       isGated = true,
       isPhoneRecommended = false,
-      tagline = "Dedicated German checkpoint tuned for crisp pronunciation on mobile processors.",
+      tagline = "Dedicated German (Deutsch) checkpoint tuned for crisp pronunciation on mobile processors.",
       sampleText = "Hallo! Phonon spricht direkt auf deinem Smartphone, schnell, privat und komplett lokal.",
     ),
     PhononModelSpec(
       id = "phonon-40m-es",
-      name = "Phonon 40M Español",
+      name = "Phonon 40M Spanish",
       shortName = "40M ES",
       repoId = "gradium/phonon-40m-es",
       defaultLang = "es",
@@ -102,12 +103,12 @@ object PhononCatalog {
       license = "CC BY-NC 4.0",
       isGated = true,
       isPhoneRecommended = false,
-      tagline = "Dedicated Spanish checkpoint delivering warm, fluid speech synthesis locally.",
+      tagline = "Dedicated Spanish (Español) checkpoint delivering warm, fluid speech synthesis locally.",
       sampleText = "¡Hola! Phonon sintetiza voz natural directamente en tu teléfono sin depender de servidores externos.",
     ),
     PhononModelSpec(
       id = "phonon-40m-pt",
-      name = "Phonon 40M Português",
+      name = "Phonon 40M Portuguese",
       shortName = "40M PT",
       repoId = "gradium/phonon-40m-pt",
       defaultLang = "pt",
@@ -118,9 +119,229 @@ object PhononCatalog {
       license = "CC BY-NC 4.0",
       isGated = true,
       isPhoneRecommended = false,
-      tagline = "Dedicated Portuguese checkpoint built for efficient mobile playback.",
+      tagline = "Dedicated Portuguese (Português) checkpoint built for efficient mobile playback.",
       sampleText = "Olá! O Phonon transforma texto em fala natural diretamente no seu celular, sem precisar da nuvem.",
     ),
+    PhononModelSpec(
+      id = "phonon-40m-ar",
+      name = "Phonon 40M Arabic",
+      shortName = "40M AR",
+      repoId = "gradium/phonon-40m-ar",
+      defaultLang = "ar",
+      supportedLanguages = listOf("AR"),
+      paramLabel = "40M",
+      quantLabel = "Q8 GGUF",
+      approxSizeMb = 75,
+      license = "CC BY-NC 4.0",
+      isGated = true,
+      isPhoneRecommended = false,
+      tagline = "Dedicated Arabic (العربية) neural voice checkpoint for fast offline phone synthesis.",
+      sampleText = "مرحباً! يعمل فونون مباشرة على هاتفك لتوليد صوت طبيعي وواضح دون الحاجة إلى الاتصال بالإنترنت.",
+    ),
+    PhononModelSpec(
+      id = "phonon-40m-nl",
+      name = "Phonon 40M Dutch",
+      shortName = "40M NL",
+      repoId = "gradium/phonon-40m-nl",
+      defaultLang = "nl",
+      supportedLanguages = listOf("NL"),
+      paramLabel = "40M",
+      quantLabel = "Q8 GGUF",
+      approxSizeMb = 75,
+      license = "CC BY-NC 4.0",
+      isGated = true,
+      isPhoneRecommended = false,
+      tagline = "Dedicated Dutch (Nederlands) checkpoint optimized for smooth on-device reading.",
+      sampleText = "Hallo! Phonon zet tekst direct op je telefoon om in natuurlijke spraak, snel en volledig offline.",
+    ),
+    PhononModelSpec(
+      id = "phonon-40m-fi",
+      name = "Phonon 40M Finnish",
+      shortName = "40M FI",
+      repoId = "gradium/phonon-40m-fi",
+      defaultLang = "fi",
+      supportedLanguages = listOf("FI"),
+      paramLabel = "40M",
+      quantLabel = "Q8 GGUF",
+      approxSizeMb = 75,
+      license = "CC BY-NC 4.0",
+      isGated = true,
+      isPhoneRecommended = false,
+      tagline = "Dedicated Finnish (Suomi) checkpoint tuned for clear articulation on mobile CPUs.",
+      sampleText = "Hei! Phonon tuottaa luonnollista puhetta suoraan puhelimellasi nopeasti ja ilman pilvipalvelua.",
+    ),
+    PhononModelSpec(
+      id = "phonon-40m-hi",
+      name = "Phonon 40M Hindi",
+      shortName = "40M HI",
+      repoId = "gradium/phonon-40m-hi",
+      defaultLang = "hi",
+      supportedLanguages = listOf("HI"),
+      paramLabel = "40M",
+      quantLabel = "Q8 GGUF",
+      approxSizeMb = 75,
+      license = "CC BY-NC 4.0",
+      isGated = true,
+      isPhoneRecommended = false,
+      tagline = "Dedicated Hindi (हिन्दी) checkpoint built for natural Devanagari pronunciation offline.",
+      sampleText = "नमस्ते! फोनॉन सीधे आपके फोन पर तेज़ और स्वाभाविक आवाज़ में पाठ पढ़ सकता है, वह भी बिना इंटरनेट के।",
+    ),
+    PhononModelSpec(
+      id = "phonon-40m-it",
+      name = "Phonon 40M Italian",
+      shortName = "40M IT",
+      repoId = "gradium/phonon-40m-it",
+      defaultLang = "it",
+      supportedLanguages = listOf("IT"),
+      paramLabel = "40M",
+      quantLabel = "Q8 GGUF",
+      approxSizeMb = 75,
+      license = "CC BY-NC 4.0",
+      isGated = true,
+      isPhoneRecommended = false,
+      tagline = "Dedicated Italian (Italiano) checkpoint with expressive cadence on mobile hardware.",
+      sampleText = "Ciao! Phonon genera una voce naturale direttamente sul tuo telefono, in modo rapido e completamente offline.",
+    ),
+    PhononModelSpec(
+      id = "phonon-40m-ja",
+      name = "Phonon 40M Japanese",
+      shortName = "40M JA",
+      repoId = "gradium/phonon-40m-ja",
+      defaultLang = "ja",
+      supportedLanguages = listOf("JA"),
+      paramLabel = "40M",
+      quantLabel = "Q8 GGUF",
+      approxSizeMb = 75,
+      license = "CC BY-NC 4.0",
+      isGated = true,
+      isPhoneRecommended = false,
+      tagline = "Dedicated Japanese (日本語) checkpoint designed for natural pitch accent on device.",
+      sampleText = "こんにちは。フォノンはスマートフォン上で直接、自然でクリアな音声をオフライン生成します。",
+    ),
+    PhononModelSpec(
+      id = "phonon-40m-ko",
+      name = "Phonon 40M Korean",
+      shortName = "40M KO",
+      repoId = "gradium/phonon-40m-ko",
+      defaultLang = "ko",
+      supportedLanguages = listOf("KO"),
+      paramLabel = "40M",
+      quantLabel = "Q8 GGUF",
+      approxSizeMb = 75,
+      license = "CC BY-NC 4.0",
+      isGated = true,
+      isPhoneRecommended = false,
+      tagline = "Dedicated Korean (한국어) checkpoint delivering low-latency local speech synthesis.",
+      sampleText = "안녕하세요! 포논은 클라우드 없이 휴대폰에서 바로 자연스럽고 선명한 음성을 만들어 냅니다.",
+    ),
+    PhononModelSpec(
+      id = "phonon-40m-no",
+      name = "Phonon 40M Norwegian",
+      shortName = "40M NO",
+      repoId = "gradium/phonon-40m-no",
+      defaultLang = "no",
+      supportedLanguages = listOf("NO"),
+      paramLabel = "40M",
+      quantLabel = "Q8 GGUF",
+      approxSizeMb = 75,
+      license = "CC BY-NC 4.0",
+      isGated = true,
+      isPhoneRecommended = false,
+      tagline = "Dedicated Norwegian (Norsk) checkpoint optimized for crisp mobile reading.",
+      sampleText = "Hei! Phonon lager naturlig tale direkte på telefonen din, raskt og helt uten skytilkobling.",
+    ),
+    PhononModelSpec(
+      id = "phonon-40m-pl",
+      name = "Phonon 40M Polish",
+      shortName = "40M PL",
+      repoId = "gradium/phonon-40m-pl",
+      defaultLang = "pl",
+      supportedLanguages = listOf("PL"),
+      paramLabel = "40M",
+      quantLabel = "Q8 GGUF",
+      approxSizeMb = 75,
+      license = "CC BY-NC 4.0",
+      isGated = true,
+      isPhoneRecommended = false,
+      tagline = "Dedicated Polish (Polski) checkpoint tuned for clear, fluent local synthesis.",
+      sampleText = "Cześć! Phonon generuje naturalną mowę bezpośrednio na Twoim telefonie, szybko i całkowicie offline.",
+    ),
+    PhononModelSpec(
+      id = "phonon-40m-sv",
+      name = "Phonon 40M Swedish",
+      shortName = "40M SV",
+      repoId = "gradium/phonon-40m-sv",
+      defaultLang = "sv",
+      supportedLanguages = listOf("SV"),
+      paramLabel = "40M",
+      quantLabel = "Q8 GGUF",
+      approxSizeMb = 75,
+      license = "CC BY-NC 4.0",
+      isGated = true,
+      isPhoneRecommended = false,
+      tagline = "Dedicated Swedish (Svenska) checkpoint built for smooth offline mobile playback.",
+      sampleText = "Hej! Phonon skapar naturligt tal direkt på din telefon, snabbt och helt utan molnanslutning.",
+    ),
+  )
+
+  val languageDisplayNames: Map<String, String> = mapOf(
+    "en" to "English",
+    "fr" to "French",
+    "de" to "German",
+    "es" to "Spanish",
+    "pt" to "Portuguese",
+    "ar" to "Arabic",
+    "nl" to "Dutch",
+    "fi" to "Finnish",
+    "hi" to "Hindi",
+    "it" to "Italian",
+    "ja" to "Japanese",
+    "ko" to "Korean",
+    "no" to "Norwegian",
+    "pl" to "Polish",
+    "sv" to "Swedish",
+  )
+
+  // ISO-639-2 (3-letter Android TTS codes) -> ISO-639-1 (2-letter Phonon codes)
+  val iso3ToIso1: Map<String, String> = mapOf(
+    "eng" to "en",
+    "fra" to "fr",
+    "fre" to "fr",
+    "deu" to "de",
+    "ger" to "de",
+    "spa" to "es",
+    "por" to "pt",
+    "ara" to "ar",
+    "nld" to "nl",
+    "dut" to "nl",
+    "fin" to "fi",
+    "hin" to "hi",
+    "ita" to "it",
+    "jpn" to "ja",
+    "kor" to "ko",
+    "nor" to "no",
+    "nob" to "no",
+    "nno" to "no",
+    "pol" to "pl",
+    "swe" to "sv",
+  )
+
+  val iso1ToIso3Locale: Map<String, String> = mapOf(
+    "en" to "eng-USA",
+    "fr" to "fra-FRA",
+    "de" to "deu-DEU",
+    "es" to "spa-ESP",
+    "pt" to "por-BRA",
+    "ar" to "ara-SAU",
+    "nl" to "nld-NLD",
+    "fi" to "fin-FIN",
+    "hi" to "hin-IND",
+    "it" to "ita-ITA",
+    "ja" to "jpn-JPN",
+    "ko" to "kor-KOR",
+    "no" to "nob-NOR",
+    "pl" to "pol-POL",
+    "sv" to "swe-SWE",
   )
 
   val builtInDefaultVoice = PhononVoiceSpec(
@@ -270,7 +491,52 @@ object PhononCatalog {
       "Demo local" to "Olá! O Phonon roda diretamente no seu celular com voz natural em alta definição e sem depender da nuvem.",
       "Lembrete" to "Não se esqueça de separar os documentos da viagem antes de sair de casa amanhã cedo.",
     ),
+    "ar" to listOf(
+      "تجربة محلية" to "مرحباً! يعمل فونون مباشرة على هاتفك لتوليد صوت طبيعي وواضح دون الحاجة إلى الاتصال بالإنترنت.",
+    ),
+    "nl" to listOf(
+      "Lokale demo" to "Hallo! Phonon zet tekst direct op je telefoon om in natuurlijke spraak, snel en volledig offline.",
+    ),
+    "fi" to listOf(
+      "Paikallinen demo" to "Hei! Phonon tuottaa luonnollista puhetta suoraan puhelimellasi nopeasti ja ilman pilvipalvelua.",
+    ),
+    "hi" to listOf(
+      "ऑफलाइन डेमो" to "नमस्ते! फोनॉन सीधे आपके फोन पर तेज़ और स्वाभाविक आवाज़ में पाठ पढ़ सकता है, वह भी बिना इंटरनेट के।",
+    ),
+    "it" to listOf(
+      "Demo locale" to "Ciao! Phonon genera una voce naturale direttamente sul tuo telefono, in modo rapido e completamente offline.",
+    ),
+    "ja" to listOf(
+      "ローカルデモ" to "こんにちは。フォノンはスマートフォン上で直接、自然でクリアな音声をオフライン生成します。",
+    ),
+    "ko" to listOf(
+      "로컬 데모" to "안녕하세요! 포논은 클라우드 없이 휴대폰에서 바로 자연스럽고 선명한 음성을 만들어 냅니다.",
+    ),
+    "no" to listOf(
+      "Lokal demo" to "Hei! Phonon lager naturlig tale direkte på telefonen din, raskt og helt uten skytilkobling.",
+    ),
+    "pl" to listOf(
+      "Lokalne demo" to "Cześć! Phonon generuje naturalną mowę bezpośrednio na Twoim telefonie, szybko i całkowicie offline.",
+    ),
+    "sv" to listOf(
+      "Lokal demo" to "Hej! Phonon skapar naturligt tal direkt på din telefon, snabbt och helt utan molnanslutning.",
+    ),
   )
 
   fun modelById(id: String): PhononModelSpec? = models.find { it.id == id }
+
+  fun normalizeLangCode(raw: String?): String {
+    if (raw.isNullOrBlank()) return "en"
+    val clean = raw.trim().lowercase().substringBefore('-').substringBefore('_')
+    return iso3ToIso1[clean] ?: clean
+  }
+
+  fun sampleTextForLang(langCode: String): String {
+    val norm = normalizeLangCode(langCode)
+    return quickPromptsByLang[norm]?.firstOrNull()?.second
+      ?: models.find { it.defaultLang == norm }?.sampleText
+      ?: models.first().sampleText
+  }
+
+  fun huggingFaceUrl(repoId: String): String = "https://huggingface.co/$repoId"
 }

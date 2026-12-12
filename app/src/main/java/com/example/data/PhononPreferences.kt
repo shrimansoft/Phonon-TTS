@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.SavedClip
@@ -20,6 +21,9 @@ data class PhononSettings(
   val selectedLang: String = "en",
   val temperature: Float = 0.30f,
   val playbackSpeed: Float = 1.0f,
+  val accelerationMode: String = "auto", // "auto", "webgpu", "cpu"
+  val cpuThreads: Int = 0, // 0 = auto optimal
+  val warmupEnabled: Boolean = true,
   val hfToken: String = "",
   val darkThemeOverride: Boolean? = null,
 )
@@ -32,10 +36,12 @@ class PhononPreferences(private val context: Context) {
     val SELECTED_LANG = stringPreferencesKey("selected_lang")
     val TEMPERATURE = floatPreferencesKey("temperature")
     val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
+    val ACCELERATION_MODE = stringPreferencesKey("acceleration_mode")
+    val CPU_THREADS = intPreferencesKey("cpu_threads")
+    val WARMUP_ENABLED = booleanPreferencesKey("warmup_enabled")
     val HF_TOKEN = stringPreferencesKey("hf_token")
     val DARK_THEME_OVERRIDE = stringPreferencesKey("dark_theme_override")
     val SAVED_CLIPS_JSON = stringPreferencesKey("saved_clips_json")
-    val AUTO_SAVE_CLIPS = booleanPreferencesKey("auto_save_clips")
   }
 
   val settingsFlow: Flow<PhononSettings> = context.phononDataStore.data.map { prefs ->
@@ -46,6 +52,9 @@ class PhononPreferences(private val context: Context) {
       selectedLang = prefs[Keys.SELECTED_LANG] ?: "en",
       temperature = prefs[Keys.TEMPERATURE] ?: 0.30f,
       playbackSpeed = prefs[Keys.PLAYBACK_SPEED] ?: 1.0f,
+      accelerationMode = prefs[Keys.ACCELERATION_MODE] ?: "auto",
+      cpuThreads = prefs[Keys.CPU_THREADS] ?: 0,
+      warmupEnabled = prefs[Keys.WARMUP_ENABLED] ?: true,
       hfToken = prefs[Keys.HF_TOKEN] ?: "",
       darkThemeOverride = when (darkStr) {
         "dark" -> true
@@ -79,7 +88,23 @@ class PhononPreferences(private val context: Context) {
   }
 
   suspend fun setPlaybackSpeed(speed: Float) {
-    context.phononDataStore.edit { it[Keys.PLAYBACK_SPEED] = speed.coerceIn(0.65f, 1.6f) }
+    context.phononDataStore.edit { it[Keys.PLAYBACK_SPEED] = speed.coerceIn(0.50f, 2.00f) }
+  }
+
+  suspend fun setAccelerationMode(mode: String) {
+    val clean = when (mode) {
+      "webgpu", "cpu" -> mode
+      else -> "auto"
+    }
+    context.phononDataStore.edit { it[Keys.ACCELERATION_MODE] = clean }
+  }
+
+  suspend fun setCpuThreads(threads: Int) {
+    context.phononDataStore.edit { it[Keys.CPU_THREADS] = threads.coerceIn(0, 6) }
+  }
+
+  suspend fun setWarmupEnabled(enabled: Boolean) {
+    context.phononDataStore.edit { it[Keys.WARMUP_ENABLED] = enabled }
   }
 
   suspend fun setHfToken(token: String) {

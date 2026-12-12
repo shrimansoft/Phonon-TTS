@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Download
@@ -36,7 +37,6 @@ import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -51,6 +51,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -91,6 +92,8 @@ fun SpeakScreen(
   onSelectLanguage: (String) -> Unit,
   onTemperatureChange: (Float) -> Unit,
   onSpeedChange: (Float) -> Unit,
+  onAccelerationModeChange: (String) -> Unit,
+  onWarmupChange: (Boolean) -> Unit,
   onRetryLoadModel: () -> Unit,
   onOpenModelsTab: () -> Unit,
   onOpenVoicesTab: () -> Unit,
@@ -138,6 +141,7 @@ fun SpeakScreen(
         metrics = uiState.metrics,
         activeModelShortName = activeModel.shortName,
         activeVoiceName = uiState.activeVoice.name,
+        runtimeBackend = uiState.runtimeBackend,
         isPlayingClip = uiState.playingClipId != null,
       )
 
@@ -232,7 +236,7 @@ fun SpeakScreen(
             modifier = Modifier.testTag("switch_model_link"),
           ) {
             Text(
-              text = "Model: ${activeModel.shortName}",
+              text = "Model: ${activeModel.shortName} (${uiState.downloadedModels.size}/${PhononCatalog.models.size})",
               style = MaterialTheme.typography.labelMedium,
             )
           }
@@ -388,7 +392,7 @@ fun SpeakScreen(
             }
           }
 
-          // Expandable acoustic tuning drawer
+          // Expandable acoustic & speed tuning drawer
           AnimatedVisibility(visible = showTuning) {
             Column(
               modifier = Modifier
@@ -405,17 +409,18 @@ fun SpeakScreen(
                   modifier = Modifier.padding(14.dp),
                   verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                  // 50%–200% playback speed slider
                   Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                   ) {
                     Text(
-                      text = "SPEAKING SPEED",
+                      text = "SPEAKING SPEED (50–200%)",
                       style = MaterialTheme.typography.labelMedium,
                       color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                      text = String.format(Locale.US, "%.2fx", uiState.settings.playbackSpeed),
+                      text = "${(uiState.settings.playbackSpeed * 100).toInt()}% (${String.format(Locale.US, "%.2fx", uiState.settings.playbackSpeed)})",
                       style = MaterialTheme.typography.labelMedium,
                       color = MaterialTheme.colorScheme.primary,
                     )
@@ -423,7 +428,7 @@ fun SpeakScreen(
                   Slider(
                     value = uiState.settings.playbackSpeed,
                     onValueChange = onSpeedChange,
-                    valueRange = 0.70f..1.50f,
+                    valueRange = 0.50f..2.00f,
                     colors = SliderDefaults.colors(
                       thumbColor = MaterialTheme.colorScheme.primary,
                       activeTrackColor = MaterialTheme.colorScheme.primary,
@@ -456,6 +461,65 @@ fun SpeakScreen(
                     ),
                     modifier = Modifier.testTag("temperature_slider"),
                   )
+
+                  // Phone acceleration backend selector
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Outlined.Bolt,
+                      contentDescription = null,
+                      tint = MaterialTheme.colorScheme.primary,
+                      modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                      text = "ACCELERATION BACKEND",
+                      style = MaterialTheme.typography.labelMedium,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                    listOf(
+                      "auto" to "Auto (Fastest)",
+                      "webgpu" to "WebGPU",
+                      "cpu" to "CPU SIMD",
+                    ).forEach { (modeKey, modeLabel) ->
+                      FilterChip(
+                        selected = uiState.settings.accelerationMode == modeKey,
+                        onClick = { onAccelerationModeChange(modeKey) },
+                        label = { Text(modeLabel, style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.testTag("accel_$modeKey"),
+                      )
+                    }
+                  }
+
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                      Text(
+                        text = "Pre-warm Engine on Load",
+                        style = MaterialTheme.typography.titleSmall,
+                      )
+                      Text(
+                        text = "Compiles shaders/SIMD ahead of time for faster first word",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      )
+                    }
+                    Switch(
+                      checked = uiState.settings.warmupEnabled,
+                      onCheckedChange = onWarmupChange,
+                      modifier = Modifier.testTag("warmup_switch"),
+                    )
+                  }
                 }
               }
             }
@@ -605,7 +669,7 @@ private fun QuickModelOnboardingCard(
           modifier = Modifier.size(20.dp),
         )
         Text(
-          text = "BEST FOR PHONES · ${recommendedModel.approxSizeMb} MB",
+          text = "FASTEST FOR PHONES · ${recommendedModel.approxSizeMb} MB · OPEN",
           style = MaterialTheme.typography.labelMedium,
           color = MaterialTheme.colorScheme.primary,
         )
@@ -618,7 +682,7 @@ private fun QuickModelOnboardingCard(
       )
 
       Text(
-        text = "Quantized 8-bit Gradium Phonon checkpoint from gradium-ai/xn-ptts. Fast CPU streaming, 24 kHz audio, Apache 2.0, works offline once downloaded.",
+        text = "Quantized 8-bit Gradium Phonon checkpoint (Apache 2.0, no Hugging Face key needed). Works offline & as an Android system TTS engine.",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
@@ -690,7 +754,7 @@ private fun QuickModelOnboardingCard(
                 .height(48.dp)
                 .testTag("onboarding_browse_models"),
             ) {
-              Text("All Models")
+              Text("All 17")
             }
           }
         }
