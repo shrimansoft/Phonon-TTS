@@ -17,7 +17,7 @@
   let loadedModelKey = null;
   let loadedVoices = new Set();
   let activeAbortController = null;
-  let activeBackendLabel = 'WASM CPU';
+  let activeBackendLabel = 'WASM SIMD';
 
   function logStatus(msg) {
     if (BRIDGE && BRIDGE.onRuntimeLog) {
@@ -25,17 +25,21 @@
     }
   }
 
-  async function detectCapabilities() {
+  async function detectCapabilities(allowWebGpuProbe) {
     const isolated = typeof self.crossOriginIsolated === 'boolean' && self.crossOriginIsolated;
     const cores = Math.max(1, navigator.hardwareConcurrency || 4);
     let hasWebGpu = false;
-    try {
-      if (navigator.gpu && typeof navigator.gpu.requestAdapter === 'function') {
-        const adapter = await navigator.gpu.requestAdapter();
-        hasWebGpu = Boolean(adapter);
+    // Only probe navigator.gpu when user explicitly selects Auto or WebGPU,
+    // avoiding GPU rendernode errors on software-rendered devices/emulators.
+    if (allowWebGpuProbe) {
+      try {
+        if (navigator.gpu && typeof navigator.gpu.requestAdapter === 'function') {
+          const adapter = await navigator.gpu.requestAdapter();
+          hasWebGpu = Boolean(adapter);
+        }
+      } catch (_) {
+        hasWebGpu = false;
       }
-    } catch (_) {
-      hasWebGpu = false;
     }
     return { isolated, cores, hasWebGpu };
   }
@@ -91,17 +95,18 @@
     try {
       const mod = await ensurePhononModule();
       const PhononTTS = mod.PhononTTS;
-      const caps = await detectCapabilities();
+      const probeGpu = accelMode === 'webgpu' || accelMode === 'auto';
+      const caps = await detectCapabilities(probeGpu);
 
       const optimalThreads = caps.isolated
-        ? (cpuThreads > 0 ? Math.min(cpuThreads, caps.cores) : Math.min(4, Math.max(2, Math.floor(caps.cores / 2))))
+        ? (cpuThreads > 0 ? Math.min(cpuThreads, caps.cores) : 'auto')
         : 1;
 
       const requestedDevice = accelMode === 'webgpu'
         ? (caps.hasWebGpu ? 'webgpu' : 'cpu')
-        : accelMode === 'cpu'
-          ? 'cpu'
-          : (caps.hasWebGpu ? 'auto' : 'cpu');
+        : accelMode === 'auto'
+          ? (caps.hasWebGpu ? 'auto' : 'cpu')
+          : 'cpu';
 
       const modelKey = [modelId, lang, requestedDevice, optimalThreads].join(':');
 
@@ -136,33 +141,43 @@
         quant: 'q8',
         device: requestedDevice,
         threads: optimalThreads,
-        warmup: Boolean(warmupEnabled),
+        cache: false,
         model: modelConfig
       };
 
       try {
         currentTts = await PhononTTS.load(loadOptions);
-        const reportedDev = String(currentTts.device || requestedDevice).toLowerCase();
-        if (reportedDev.includes('gpu') || (requestedDevice === 'auto' && caps.hasWebGpu && !reportedDev.includes('cpu'))) {
-          activeBackendLabel = 'WebGPU';
-        } else {
-          activeBackendLabel = optimalThreads > 1 ? ('WASM SIMD · ' + optimalThreads + 'T') : 'WASM SIMD · 1T';
-        }
       } catch (primaryErr) {
         if (requestedDevice !== 'cpu') {
           logStatus('WebGPU/Auto load fallback to CPU: ' + (primaryErr?.message || primaryErr));
           loadOptions.device = 'cpu';
           loadOptions.threads = optimalThreads;
           currentTts = await PhononTTS.load(loadOptions);
-          activeBackendLabel = optimalThreads > 1 ? ('WASM SIMD · ' + optimalThreads + 'T') : 'WASM SIMD · 1T';
         } else {
           throw primaryErr;
         }
       }
 
+      const resolvedDev = String(currentTts.device || 'cpu').toLowerCase();
+      const resolvedThreads = Number(currentTts.threads || (caps.isolated ? Math.min(3, caps.cores) : 1));
+      if (resolvedDev.includes('gpu')) {
+        activeBackendLabel = 'WebGPU';
+      } else {
+        activeBackendLabel = resolvedThreads > 1 ? ('WASM SIMD · ' + resolvedThreads + 'T') : 'WASM SIMD · 1T';
+      }
+
       loadedModelKey = modelKey;
       const sampleRate = currentTts.sampleRate || 24000;
       BRIDGE.onModelLoaded(modelId, modelName, sampleRate, activeBackendLabel);
+
+      // Optional non-blocking warmup pass to JIT-warm WASM loops right after reporting Ready
+      if (warmupEnabled && !activeAbortController && typeof currentTts.synth === 'function') {
+        setTimeout(() => {
+          if (!activeAbortController && currentTts) {
+            currentTts.synth('.').catch(() => {});
+          }
+        }, 120);
+      }
     } catch (err) {
       const msg = err?.message || String(err);
       BRIDGE.onEngineError('Failed to load ' + modelName + ': ' + msg);

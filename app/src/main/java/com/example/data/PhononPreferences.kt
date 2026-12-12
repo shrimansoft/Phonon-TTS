@@ -21,7 +21,7 @@ data class PhononSettings(
   val selectedLang: String = "en",
   val temperature: Float = 0.30f,
   val playbackSpeed: Float = 1.0f,
-  val accelerationMode: String = "auto", // "auto", "webgpu", "cpu"
+  val accelerationMode: String = "cpu", // "cpu", "auto", "webgpu"
   val cpuThreads: Int = 0, // 0 = auto optimal
   val warmupEnabled: Boolean = true,
   val hfToken: String = "",
@@ -52,7 +52,7 @@ class PhononPreferences(private val context: Context) {
       selectedLang = prefs[Keys.SELECTED_LANG] ?: "en",
       temperature = prefs[Keys.TEMPERATURE] ?: 0.30f,
       playbackSpeed = prefs[Keys.PLAYBACK_SPEED] ?: 1.0f,
-      accelerationMode = prefs[Keys.ACCELERATION_MODE] ?: "auto",
+      accelerationMode = prefs[Keys.ACCELERATION_MODE] ?: "cpu",
       cpuThreads = prefs[Keys.CPU_THREADS] ?: 0,
       warmupEnabled = prefs[Keys.WARMUP_ENABLED] ?: true,
       hfToken = prefs[Keys.HF_TOKEN] ?: "",

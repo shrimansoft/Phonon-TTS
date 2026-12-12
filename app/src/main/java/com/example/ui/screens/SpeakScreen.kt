@@ -485,9 +485,9 @@ fun SpeakScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                   ) {
                     listOf(
-                      "auto" to "Auto (Fastest)",
-                      "webgpu" to "WebGPU",
                       "cpu" to "CPU SIMD",
+                      "auto" to "Auto",
+                      "webgpu" to "WebGPU",
                     ).forEach { (modeKey, modeLabel) ->
                       FilterChip(
                         selected = uiState.settings.accelerationMode == modeKey,

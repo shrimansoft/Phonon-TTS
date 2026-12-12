@@ -2,10 +2,13 @@ package com.example.engine
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.os.Build
 import android.util.Base64
 import android.util.Log
+import android.view.View
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -120,7 +123,7 @@ class PhononRuntimeEngine(
   private val _engineStatus = MutableStateFlow<EngineStatus>(EngineStatus.NoModel)
   val engineStatus: StateFlow<EngineStatus> = _engineStatus.asStateFlow()
 
-  private val _runtimeBackend = MutableStateFlow("AUTO")
+  private val _runtimeBackend = MutableStateFlow("WASM SIMD")
   val runtimeBackend: StateFlow<String> = _runtimeBackend.asStateFlow()
 
   private val _waveformBars = MutableStateFlow(List(WAVEFORM_BAR_COUNT) { 0.08f })
@@ -149,7 +152,7 @@ class PhononRuntimeEngine(
   fun loadModel(
     spec: PhononModelSpec,
     languageCode: String,
-    accelMode: String = "auto",
+    accelMode: String = "cpu",
     cpuThreads: Int = 0,
     warmupEnabled: Boolean = true,
   ) {
@@ -356,6 +359,8 @@ class PhononRuntimeEngine(
     if (webView != null) return
 
     val wv = WebView(context.applicationContext).apply {
+      // Headless compute-only WebView never renders UI; software layer prevents GPU rendernode probes
+      setLayerType(View.LAYER_TYPE_SOFTWARE, null)
       settings.javaScriptEnabled = true
       settings.domStorageEnabled = true
       settings.databaseEnabled = true
@@ -379,15 +384,37 @@ class PhononRuntimeEngine(
           val uri = request?.url ?: return null
           val host = uri.host ?: return null
 
+          if (request.method.equals("OPTIONS", ignoreCase = true)) {
+            val preflightHeaders = mapOf(
+              "Access-Control-Allow-Origin" to "*",
+              "Access-Control-Allow-Methods" to "GET, HEAD, OPTIONS",
+              "Access-Control-Allow-Headers" to "*",
+              "Cross-Origin-Resource-Policy" to "cross-origin",
+            )
+            return WebResourceResponse("text/plain", "utf-8", 204, "No Content", preflightHeaders, ByteArrayInputStream(ByteArray(0)))
+          }
+
           if (host == LOCAL_HOST) {
             return serveLocalResource(uri.path.orEmpty())
           }
 
-          if (host == "cdn.jsdelivr.net" || host == "esm.sh") {
+          if (host == "cdn.jsdelivr.net" || host == "esm.sh" || host == "unpkg.com") {
             return serveCachedRuntimeResource(uri.toString())
           }
 
           return super.shouldInterceptRequest(view, request)
+        }
+
+        override fun onRenderProcessGone(
+          view: WebView?,
+          detail: RenderProcessGoneDetail?,
+        ): Boolean {
+          Log.w(TAG, "Phonon WebView render process gone (didCrash=${if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) detail?.didCrash() else "unknown"})")
+          bridgeReady = false
+          webView?.destroy()
+          webView = null
+          _engineStatus.value = EngineStatus.Error("Speech runtime reset by Android. Tap Retry to reload.")
+          return true
         }
       }
     }
